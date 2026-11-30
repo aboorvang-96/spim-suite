@@ -221,6 +221,19 @@ class SalaryUpdate(models.Model):
         )
 
     @property
+    def effective_total_deduction(self):
+        """Manual deduction + employee PF — the figure Net Pay subtracts.
+
+        Single source of truth for "Total Deduction" everywhere it is shown
+        or applied (modal preview, save, salary report, mobile API). The
+        stored `total_deduction` stays as the HR-entered manual amount and is
+        never mutated to include PF, so re-saving a record is idempotent.
+        """
+        from decimal import Decimal
+        return (Decimal(str(self.total_deduction or 0))
+                + Decimal(str(self.pf_employee_snapshot or 0)))
+
+    @property
     def food_adjustment(self):
         from decimal import Decimal
         return Decimal(str(self.food_allowance or 0)) - Decimal(str(self.food_usage or 0))

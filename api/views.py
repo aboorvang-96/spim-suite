@@ -1375,8 +1375,8 @@ def mobile_salary(request):
         column is added later.
       * `allowances` = extra_allowance + ot_allowance + food_allowance
         (the three additive components SalaryUpdate already stores).
-      * `deductions` = total_deduction (kept as a single rolled-up figure
-        to match how the Suite UI shows it).
+      * `deductions` = effective_total_deduction (manual deduction + PF,
+        the same figure Net Pay subtracts).
     """
     # -- TEMPORARY DEBUG INSTRUMENTATION (Phase: regression triage) ----
     # Wrap the entire body so any exception is emitted with a full
@@ -1499,7 +1499,7 @@ def _mobile_salary_impl(request):
             sal.total_deduction, sal.advance_pay,
         )
         allowances         = str(sal.extra_allowance + sal.ot_allowance + sal.food_allowance)
-        deductions         = str(sal.total_deduction)
+        deductions         = str(sal.effective_total_deduction)
         ot_allowance       = str(sal.ot_allowance)
         food_allowance     = str(sal.food_allowance)
         # SalaryUpdate persists the advance figure under `advance_pay`.
@@ -1974,7 +1974,7 @@ def mobile_hr_salary(request):
 
     if sal:
         allowances = str(sal.extra_allowance + sal.ot_allowance + sal.food_allowance)
-        deductions = str(sal.total_deduction)
+        deductions = str(sal.effective_total_deduction)
     else:
         allowances = '0.00'
         deductions = '0.00'

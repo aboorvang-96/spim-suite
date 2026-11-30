@@ -26,14 +26,17 @@ def normalize_employee_id(raw):
 
 
 def compute_net_pay(attendance_earnings, ot=0, advance=0, deduction=0,
-                    food_allowance=0, food_usage=0):
+                    food_allowance=0, food_usage=0, pf=0):
     """Single source of truth for net pay.
 
     SINGLE SOURCE OF TRUTH. Do not inline this formula elsewhere.
     Mobile API, web list, report rows, report totals, and cycle totals all call this.
 
-    net = attendance_earnings + ot - advance - deduction
+    net = attendance_earnings + ot - advance - (deduction + pf)
           + (food_allowance - food_usage)
+
+    `deduction` is the manual HR deduction; `pf` is the employee PF amount.
+    Their sum is SalaryUpdate.effective_total_deduction.
 
     Applies whether or not a custom salary override is active. None is
     treated as 0. Returns an unrounded Decimal (round only for display).
@@ -44,7 +47,7 @@ def compute_net_pay(attendance_earnings, ot=0, advance=0, deduction=0,
         return Decimal(str(v)) if v not in (None, '') else Decimal('0')
 
     return (
-        _d(attendance_earnings) + _d(ot) - _d(advance) - _d(deduction)
+        _d(attendance_earnings) + _d(ot) - _d(advance) - (_d(deduction) + _d(pf))
         + (_d(food_allowance) - _d(food_usage))
     )
 
@@ -59,4 +62,5 @@ def compute_net_pay_for_record(attendance_earnings, salary_record):
         deduction=r.total_deduction if r else 0,
         food_allowance=r.food_allowance if r else 0,
         food_usage=r.food_usage if r else 0,
+        pf=getattr(r, 'pf_employee_snapshot', 0) if r else 0,
     )

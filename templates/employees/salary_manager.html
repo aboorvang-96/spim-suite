@@ -243,7 +243,8 @@
                     </div>
                     <div class="form-group">
                         <label class="stat-label">Total Deduction (₹)</label>
-                        <input type="number" name="deduction" id="edit-ded" class="filter-input" oninput="calcNet()" title="Total Deductions">
+                        <input type="number" name="deduction" id="edit-ded" class="filter-input" oninput="calcNet()" title="Manual deductions — do NOT include PF here, it is added automatically">
+                        <div id="edit-eff-ded" style="font-size:0.7rem;color:var(--slate-500);margin-top:4px">Total Deduction + PF = ₹0 (used for Net Pay)</div>
                     </div>
                     <div class="form-group">
                         <label class="stat-label">OT / Extra Allowance (₹)</label>
@@ -251,7 +252,7 @@
                     </div>
                     <div class="form-group">
                         <label class="stat-label">PF Amount (₹)</label>
-                        <input type="number" name="pf_amount" id="edit-pf-amount" class="filter-input" title="PF Amount">
+                        <input type="number" name="pf_amount" id="edit-pf-amount" class="filter-input" oninput="calcNet()" title="PF Amount — automatically added to Total Deduction">
                     </div>
                     <div class="form-group">
                         <label class="stat-label">Food Allowance / Month (₹)</label>
@@ -265,7 +266,7 @@
 
                 <div class="net-preview">
                     <div>
-                        <div class="text-xxs-bold text-emerald-900">Net Pay = Attendance Earnings + OT − Advance − Deduction + Food Adjustment</div>
+                        <div class="text-xxs-bold text-emerald-900">Net Pay = Attendance Earnings + OT − Advance − (Deduction + PF) + Food Adjustment</div>
                         <div class="text-2xl-bold text-emerald-800" id="net-val">₹0</div>
                     </div>
                 </div>
@@ -863,6 +864,12 @@
         const ot           = parseFloat(document.getElementById('edit-ot').value)            || 0;
         const adv          = parseFloat(document.getElementById('edit-advance').value)       || 0;
         const ded          = parseFloat(document.getElementById('edit-ded').value)           || 0;
+        const pf           = parseFloat(document.getElementById('edit-pf-amount').value)     || 0;
+        // Effective total deduction = manual deduction + PF (mirrors
+        // SalaryUpdate.effective_total_deduction on the server).
+        const effDed       = ded + pf;
+        const effDedEl     = document.getElementById('edit-eff-ded');
+        if (effDedEl) effDedEl.innerText = 'Total Deduction + PF = ₹' + effDed.toLocaleString() + ' (used for Net Pay)';
         const foodAllowance = parseFloat(document.getElementById('edit-food-allowance').value) || 0;
         const foodUsage    = parseFloat(document.getElementById('edit-food-usage').value)    || 0;
         const foodAdj      = foodAllowance - foodUsage;
@@ -882,7 +889,7 @@
             effectiveBase   = base;
         }
 
-        const net = effectiveBase + ot - adv - ded + foodAdj;
+        const net = effectiveBase + ot - adv - effDed + foodAdj;
         document.getElementById('net-val').innerText = '₹' + Math.round(net).toLocaleString();
     }
 

@@ -985,7 +985,7 @@ def salary_dashboard(request):
             # so it matches Expense Manager's "This Cycle → Salary" tile
             # exactly (same query, same data source).
             if salary_record:
-                total_ded += ded
+                total_ded += ded + pf_amount  # effective total deduction
                 total_ot += ot
                 total_advance += advance
 
@@ -1231,11 +1231,12 @@ def _salary_report_response(request, is_vehicle=False, fmt=None):
             paid_days           = 0.0
         net = float(compute_net_pay_for_record(attendance_earnings, salary_record))
 
-        # Report column 19: Total Deduction per spec — advance + PF + any
-        # food-usage overshoot. Distinct from the SalaryUpdate.total_deduction
-        # snapshot (which is HR-entered generic deductions).
-        food_overshoot = max(0.0, food_usage - food_allow)
-        report_total_deduction = advance + pf_amount + food_overshoot
+        # Report column TOT DED = effective total deduction (manual deduction
+        # + PF, the same figure Net Pay subtracts) + food used. Advance has its
+        # own column and food allowance has its own column, so the row reads:
+        #   NET PAY = ATT EARN + OT + FOOD ALLOW - ADVANCE - TOT DED
+        effective_ded = float(salary_record.effective_total_deduction) if salary_record else 0.0
+        report_total_deduction = effective_ded + food_usage
 
         salary_type = getattr(e, 'salary_type', 'base_salary') or 'base_salary'
         is_daily    = salary_type == 'daily_basis'
@@ -1821,7 +1822,8 @@ def manage_ajax(request):
                         food_adj       = food_allowance - food_usage
 
                         payable_base = _compute_attendance_earnings(emp, target_date, basic)
-                        new_net_pay  = compute_net_pay(payable_base, ot, advance, deduction, food_allowance, food_usage)
+                        pf_amount      = Decimal(str(salary_record.pf_employee_snapshot or 0))
+                        new_net_pay  = compute_net_pay(payable_base, ot, advance, deduction, food_allowance, food_usage, pf=pf_amount)
 
                         prev_net = Decimal(str(salary_record.net_pay or 0))
                         if abs(new_net_pay - prev_net) > Decimal('1'):
@@ -2059,7 +2061,9 @@ def manage_ajax(request):
             # derives the value directly from the database to prevent payload
             # manipulation.
             payable_base = _compute_attendance_earnings(employee, target_date, basic)
-            salary_record.net_pay = compute_net_pay(payable_base, ot, advance, deduction, food_allowance, food_usage)
+            # PF is subtracted alongside the manual deduction (effective total
+            # deduction). total_deduction itself stays as entered — no PF baked in.
+            salary_record.net_pay = compute_net_pay(payable_base, ot, advance, deduction, food_allowance, food_usage, pf=pf_amount)
             salary_record.save()
             
             return JsonResponse({'success': True})

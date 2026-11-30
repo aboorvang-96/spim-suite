@@ -47,6 +47,20 @@ class NetPayFormulaTests(SimpleTestCase):
             Decimal('1180'),
         )
 
+    def test_pf_is_added_to_deduction(self):
+        # deduction=500, PF=200 -> 700 total deducted.
+        self.assertEqual(
+            compute_net_pay(10000, deduction=500, pf=200),
+            Decimal('9300'),
+        )
+
+    def test_record_helper_includes_pf(self):
+        rec = _Rec(total_deduction=1800, food_usage=82)
+        rec.pf_employee_snapshot = 0
+        self.assertEqual(compute_net_pay_for_record(Decimal('11000'), rec), Decimal('9118'))
+        rec.pf_employee_snapshot = 200
+        self.assertEqual(compute_net_pay_for_record(Decimal('11000'), rec), Decimal('8918'))
+
     def test_record_helper_matches_and_handles_missing_record(self):
         rec = _Rec(food_allowance=657)
         self.assertEqual(compute_net_pay_for_record(Decimal('37045.16'), rec), Decimal('37702.16'))
