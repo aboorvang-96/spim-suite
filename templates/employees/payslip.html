@@ -327,12 +327,12 @@
                     <span class="ps-salary-amount ps-amount-neg">₹ {{ salary.advance_pay|floatformat:2 }}</span>
                 </div>
                 <div class="ps-salary-item">
-                    <span class="ps-salary-label">Total Deduction</span>
-                    <span class="ps-salary-amount ps-amount-neg">₹ {{ salary.total_deduction|floatformat:2 }}</span>
-                </div>
-                <div class="ps-salary-item">
                     <span class="ps-salary-label">PF Amount</span>
                     <span class="ps-salary-amount ps-amount-neg">₹ {{ salary.pf_employee_snapshot|floatformat:2 }}</span>
+                </div>
+                <div class="ps-salary-item">
+                    <span class="ps-salary-label">Total Deduction (incl. PF)</span>
+                    <span class="ps-salary-amount ps-amount-neg">₹ {{ salary.effective_total_deduction|floatformat:2 }}</span>
                 </div>
                 <div class="ps-salary-item">
                     <span class="ps-salary-label">Used Food Allowance</span>

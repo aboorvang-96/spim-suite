@@ -1110,7 +1110,7 @@
         const pageW = doc.internal.pageSize.width;
         const pageH = doc.internal.pageSize.height;
         const empIdDisplay = (s.employee_id || '');
-        const net = s.net_payable !== undefined ? s.net_payable : ((s.base_salary||0) + (s.overtime||0) - (s.advance_pay||0) - (s.deduction||0));
+        const net = s.net_payable !== undefined ? s.net_payable : ((s.base_salary||0) + (s.overtime||0) - (s.advance_pay||0) - (s.effective_deduction||0));
 
         // ── Company data ──
         const companyName    = companySettings.name              || 'SPIM Suite';
@@ -1299,8 +1299,8 @@
 
         // Left column (Deductions)
         salaryRow('left', 'Advance Pay',      s.advance_pay || 0, 'neg');
-        salaryRow('left', 'Total Deduction',  s.deduction || 0,   'neg');
         salaryRow('left', 'PF Amount',        s.pf_amount || 0,   'neg');
+        salaryRow('left', 'Total Deduction (incl. PF)', s.effective_deduction || 0, 'neg');
         salaryRow('left', 'Used Food Allowance', foodUsage, 'info');
         if (foodAdj < 0) {
             salaryRow('left', 'Food Used Exceeded', Math.abs(foodAdj), 'neg');

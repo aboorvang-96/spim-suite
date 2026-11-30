@@ -58,7 +58,7 @@
                         <td class="px-6 py-4 font-bold text-slate-800">{{ s.month|date:"F Y" }}</td>
                         <td class="px-6 py-4">₹ {{ s.basic_salary|floatformat:2 }}</td>
                         <td class="px-6 py-4 text-green-600 font-medium">+₹ {{ s.ot_allowance|floatformat:2 }}</td>
-                        <td class="px-6 py-4 text-red-500 font-medium">-₹ {{ s.advance_pay|add:s.total_deduction|floatformat:2 }}</td>
+                        <td class="px-6 py-4 text-red-500 font-medium">-₹ {{ s.advance_pay|add:s.effective_total_deduction|floatformat:2 }}</td>
                         <td class="px-6 py-4"><span class="badge badge-blue">₹ {{ s.net_pay|floatformat:2 }}</span></td>
                         <td class="px-6 py-4">
                             <a href="{% url 'employees:generate_payslip' s.pk %}" class="btn btn-outline btn-sm">

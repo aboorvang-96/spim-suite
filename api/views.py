@@ -276,7 +276,9 @@ def mobile_profile(request):
             'extra_allowance': str(latest.extra_allowance),
             'ot_allowance':    str(latest.ot_allowance),
             'advance_pay':     str(latest.advance_pay),
-            'total_deduction': str(latest.total_deduction),
+            # Display value includes PF; raw manual amount kept separately.
+            'total_deduction': str(latest.effective_total_deduction),
+            'manual_deduction': str(latest.total_deduction),
             'food_allowance':  str(latest.food_allowance),
             'food_usage':      str(latest.food_usage),
             'pf_employee':     str(latest.pf_employee_snapshot),
@@ -717,7 +719,10 @@ def mobile_payslips(request):
         'basic_salary':        str(s.basic_salary),
         'ot_allowance':        str(s.ot_allowance),
         'advance_pay':         str(s.advance_pay),
-        'total_deduction':     str(s.total_deduction),
+        # Display value includes PF; raw fields kept for clients that need them.
+        'total_deduction':     str(s.effective_total_deduction),
+        'manual_deduction':    str(s.total_deduction),
+        'pf_employee':         str(s.pf_employee_snapshot),
         'food_allowance':      str(s.food_allowance),
         'food_usage':          str(s.food_usage),
         'net_pay':             str(s.net_pay),

@@ -1022,8 +1022,11 @@ def salary_dashboard(request):
                 'salary_is_custom_override': bool(e.salary_is_custom_override),
                 'gross_salary': gross_base + ot, # simplified gross
                 'advance_pay': advance,
+                # Raw manual deduction — bound to the Edit Salary input.
                 'deduction': ded,
                 'pf_amount': pf_amount,
+                # Display value (manual + PF) = SalaryUpdate.effective_total_deduction.
+                'effective_deduction': float(salary_record.effective_total_deduction) if salary_record else 0.0,
                 'net_payable': net,
                 # Server-computed payable base from AttendanceRecord rows for
                 # the row's month — Edit Salary modal reads this instead of

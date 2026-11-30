@@ -218,7 +218,7 @@
                     <td class="month-col">{{ sal.month|date:"F Y" }}</td>
                     <td>₹{{ sal.basic_salary }}</td>
                     <td class="allowance-col">+ ₹{{ sal.extra_allowance|add:sal.ot_allowance }}</td>
-                    <td class="deduction-col">- ₹{{ sal.total_deduction }}</td>
+                    <td class="deduction-col">- ₹{{ sal.effective_total_deduction }}</td>
                     <td class="net-pay-col">₹{{ sal.net_pay }}</td>
                     <td>
                         <a href="#" class="btn btn-secondary btn-payslip">Payslip</a>
