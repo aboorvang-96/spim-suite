@@ -359,42 +359,29 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
         )
         # Attach per-card Credit table rows (non-salary Income only). Empty list when the site has no qualifying rows.
         g['income_rows'] = income_rows_by_site.get(g['site_key'], [])
-        # Merged row stream for the single-table card layout. Rows are
-        # sorted date ASC; on the same date Income rows sort BEFORE
-        # Expense rows (income-first reads naturally — credit lands
-        # before the debits it's drawn against). Each entry is a dict
-        # with 'kind' ('income'|'expense'), 'date', and either the
-        # Income fields directly or the Transaction 'obj' for expense
-        # rows so the template can access every t.* field it needs.
-        _combined = []
-        for _inc in g['income_rows']:
-            _combined.append({
-                'kind':         'income',
-                'id':           _inc['id'],
-                'date':         _inc['date'],
-                'cycle':        _cycle_key_for(_inc['date']),
-                'amount':       _inc['amount'],
-                'from_account': _inc['from_account'],
-                'to_account':   _inc['to_account'],
-            })
-        # ONE table row per (site, date): every expense Transaction of the
-        # day is folded into its category column. Each Transaction still
-        # holds a single category — the merge is display-only, and the
+        # ONE table row per (site, date), sorted date ASC: that day's Income
+        # entries (read-only credit cells) plus that day's expense
+        # Transactions folded into their category columns. Each Transaction
+        # still holds a single category — the merge is display-only, and the
         # row's Save goes through save_expense_day (upsert per category).
+        # 'kind' is 'expense' when the day has Transactions, else 'income';
+        # an income-only day still gets an (empty) 'day' so expenses can be
+        # added to it.
         _by_date = {}
         for _t in g['transactions']:
             _by_date.setdefault(_t.date, []).append(_t)
-        for _d, _txns in _by_date.items():
+        _incomes = {}
+        for _inc in g['income_rows']:
+            _incomes.setdefault(_inc['date'], []).append(_inc)
+        _combined = []
+        for _d in sorted(set(_by_date) | set(_incomes), key=lambda d: d or _dt.date.min):
             _combined.append({
-                'kind': 'expense',
-                'date': _d,
-                'cycle': _cycle_key_for(_d),
-                'day':  _build_day_row(_d, _txns),
+                'kind':    'expense' if _d in _by_date else 'income',
+                'date':    _d,
+                'incomes': _incomes.get(_d, []),
+                'credit':  sum((i['amount'] for i in _incomes.get(_d, [])), _D('0')),
+                'day':     _build_day_row(_d, _by_date.get(_d, [])),
             })
-        _combined.sort(key=lambda r: (
-            r['date'] or _dt.date.min,
-            0 if r['kind'] == 'income' else 1,
-        ))
         g['card_rows'] = _combined
         # Per-site cycle breakdown — fed to the card via data-monthly so
         # the card's cycle dropdown can repaint Credit/Debit/Balance tiles

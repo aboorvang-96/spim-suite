@@ -141,6 +141,9 @@ NO_SITE_VALUE = '__NO_SITE__'
 _NO_SITE_ALIASES = {'', '(no site)', NO_SITE_VALUE.lower()}
 AUTO_SAL_PREFIX = '[AUTO-SAL:'
 DEFAULT_SITE_CLIENT = 'GENERAL'
+# Carry-forward rule, set here only. True: a cycle's surplus AND overspend
+# open the next cycle. False: only surplus carries; overspend starts at zero.
+CARRY_NEGATIVE = True
 
 
 def site_key(raw):
@@ -288,8 +291,8 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
                + attendance-based salary per working site
                  (employees.views.compute_cycle_salary_by_site; the
                  [AUTO-SAL:*] rows are its incomplete shadow)
-      opening = closing balance of the previous cycle (surplus AND
-                overspend carry forward)
+      opening = closing balance of the previous cycle (surplus, and
+                overspend while CARRY_NEGATIVE is True)
       balance = opening + credit - debit
 
     Salary is computed for the selected cycle and for every earlier or later
@@ -387,6 +390,8 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
             rows[ck] = {'opening': running, 'credit': c, 'debit': m + sal,
                         'balance': running + c - m - sal}
             running = rows[ck]['balance']
+            if not CARRY_NEGATIVE:
+                running = max(running, zero)
             all_time['credit'] += c
             all_time['debit'] += m + sal
             if ck == active_key:
