@@ -7,7 +7,6 @@ against it. That way any site an admin adds in Attendance or Projects shows
 up immediately as an editable zero-row card in Expense + Income.
 """
 
-import datetime
 
 from finance.models import Transaction
 
@@ -287,17 +286,12 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
 
     Per site and 26→25 cycle:
       credit = every Income row dated in the cycle
-      debit  = every non-[AUTO-SAL] expense Transaction in the cycle
-               + attendance-based salary per working site
-                 (employees.views.compute_cycle_salary_by_site; the
-                 [AUTO-SAL:*] rows are its incomplete shadow)
+      debit  = every non-salary expense Transaction in the cycle
+               + salary per working site, each salary counted once
+                 (finance.services.salary_ledger)
       opening = closing balance of the previous cycle (surplus, and
                 overspend while CARRY_NEGATIVE is True)
       balance = opening + credit - debit
-
-    Salary is computed for the selected cycle and for every earlier or later
-    cycle that has attendance. A cycle with no attendance gets no salary, so
-    the no-attendance base-salary fallback cannot invent history.
 
     All site maps are keyed by site_key().
     """
@@ -305,6 +299,9 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
     from decimal import Decimal as D
     from accounts.cycle_utils import get_salary_cycle
     from accounts.date_utils import today_ist
+    from finance.services.salary_ledger import (
+        exclude_salary_rows, salary_by_cycle,
+    )
 
     zero = D('0')
     credit = defaultdict(lambda: defaultdict(lambda: zero))
@@ -340,28 +337,18 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
         logging.getLogger(__name__).exception(
             "build_site_ledger: income read failed admin=%s", admin_id)
 
-    for t in (Transaction.objects.filter(admin_id=admin_id, type='expense')
-              .only('amount', 'location_site', 'date', 'reference')):
-        k = site_key(t.location_site)
-        _seen(k, t.location_site, t.date)
-        if t.date and not (t.reference or '').startswith(AUTO_SAL_PREFIX):
-            manual[k][_ck(t.date)] += t.amount or zero
+    expenses = Transaction.objects.filter(admin_id=admin_id, type='expense')
+    for t in expenses.only('location_site', 'date'):
+        _seen(site_key(t.location_site), t.location_site, t.date)
+    for t in exclude_salary_rows(expenses).only('amount', 'location_site', 'date'):
+        if t.date:
+            manual[site_key(t.location_site)][_ck(t.date)] += t.amount or zero
 
     salary_by_site = {}
     try:
-        from attendance.models import AttendanceRecord
-        from employees.views import compute_cycle_salary_by_site
-        salary_keys = {
-            _ck(d) for d in AttendanceRecord.objects
-            .filter(employee__admin_id=admin_id, date__lte=today_ist())
-            .values_list('date', flat=True).distinct() if d
-        }
-        salary_keys.add(active_key)
-        for ck in salary_keys:
-            c = get_salary_cycle(datetime.date(int(ck[:4]), int(ck[5:7]), 25))
-            by_site = compute_cycle_salary_by_site(admin_id, c['start'], c['end'])
-            if ck == active_key:
-                salary_by_site = by_site
+        cycles = salary_by_cycle(admin_id, active_key)
+        salary_by_site = cycles.get(active_key, {})
+        for ck, by_site in cycles.items():
             for raw, rows in by_site.items():
                 amt = sum((r['amount'] or zero) for r in rows)
                 if amt:

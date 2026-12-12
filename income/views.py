@@ -387,7 +387,7 @@ def _salary_cycle_expense_totals(admin_id, cycle):
     """{site_lower: {'display': str, 'total': Decimal}} — expense-side
     salary sums per site for the given cycle.
 
-    Sourced from employees.views.compute_cycle_salary_by_site so the
+    Sourced from finance.services.salary_ledger.salary_by_cycle so the
     Salary Income side panel seeds off the SAME numbers the Expense
     Manager's Salary Expenses side panel renders (both derived from
     AttendanceRecord + KPI residual reconciliation). Previously this
@@ -396,11 +396,13 @@ def _salary_cycle_expense_totals(admin_id, cycle):
     ~460k short of the Salary Manager Total Payout for cycle
     26 Jul → 25 Aug 2026."""
     from decimal import Decimal as _D
-    from employees.views import compute_cycle_salary_by_site
+    from accounts.cycle_utils import get_salary_cycle
+    from finance.services.salary_ledger import salary_by_cycle
 
     out = {}
     try:
-        by_site = compute_cycle_salary_by_site(admin_id, cycle['start'], cycle['end'])
+        key = get_salary_cycle(cycle['end'])['month_key']
+        by_site = salary_by_cycle(admin_id, key, include_history=False).get(key, {})
     except Exception:
         by_site = {}
     for raw_site, entries in by_site.items():

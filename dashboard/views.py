@@ -41,8 +41,9 @@ def index(request):
         # Same ledger as the Expense / Income pages: salary is the
         # attendance-based figure, not the incomplete [AUTO-SAL:*] rows.
         cycle = get_salary_cycle(today_ist())
-        all_time = build_site_ledger(admin_id, cycle['start'], cycle['end'])['all_time']
-        total_income, total_expense = all_time['credit'], all_time['debit']
+        ledger = build_site_ledger(admin_id, cycle['start'], cycle['end'])
+        total_income = ledger['all_time']['credit']
+        total_expense = ledger['all_time']['debit']
 
     chart = []
     for i in range(5, -1, -1):
@@ -50,6 +51,13 @@ def index(request):
         me      = ms + relativedelta(months=1)
         inc = income_qs.filter(date__gte=ms, date__lt=me).aggregate(t=Sum('amount'))['t'] or 0
         exp = txns.filter(type='expense', date__gte=ms, date__lt=me).aggregate(t=Sum('amount'))['t'] or 0
+        if user.is_admin:
+            # Same figures as the site cards: a month is the 26→25 cycle
+            # ending in it, with each salary counted once.
+            key = ms.strftime('%Y-%m')
+            rows = [by[key] for by in ledger['by_cycle'].values() if key in by]
+            inc = sum(r['credit'] for r in rows)
+            exp = sum(r['debit'] for r in rows)
         chart.append({'month': ms.strftime('%b %y'), 'income': float(inc), 'expense': float(exp)})
 
     return render(request, 'dashboard/index.html', {

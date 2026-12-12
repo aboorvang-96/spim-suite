@@ -6,6 +6,7 @@ from django.utils import timezone
 from django.http import JsonResponse
 import json
 import datetime
+from finance.services.salary_ledger import exclude_salary_rows
 from .models import Transaction, Category, Source
 from .forms import TransactionForm, CategoryForm
 from branches.models import LocationSite
@@ -16,7 +17,7 @@ from accounts.cycle_utils import get_salary_cycle
 
 # Marker prefix that attendance/signals.py stamps on every auto-generated
 # salary expense. Grep target for the "salary vs non-salary" split.
-AUTO_SAL_PREFIX = '[AUTO-SAL:'
+AUTO_SAL_PREFIX = '[AUTO-SAL:'  # see finance.services.salary_ledger
 
 
 def _cycle_label(start, end):
@@ -651,8 +652,8 @@ def _day_expense_txns(admin_id, skey, date, lock=False):
     from finance.services.site_cards import site_key
     qs = (Transaction.objects
           .filter(admin_id=admin_id, type='expense', date=date)
-          .exclude(reference__startswith=AUTO_SAL_PREFIX)
           .order_by('pk'))
+    qs = exclude_salary_rows(qs)
     if lock:
         qs = qs.select_for_update()
     return [t for t in qs if site_key(t.location_site) == skey]
@@ -1029,7 +1030,7 @@ def transaction_list(request):
     # list uses `non_salary_qs` via non_salary_display_qs), so keep them
     # as querysets and derive the aggregate from the same query.
     salary_qs     = qs.filter(reference__startswith=AUTO_SAL_PREFIX)
-    non_salary_qs = qs.exclude(reference__startswith=AUTO_SAL_PREFIX)
+    non_salary_qs = exclude_salary_rows(qs)
     total_non_salary_expense = non_salary_qs.aggregate(t=Sum('amount'))['t'] or 0
 
     # Selected-cycle salary and the site figures come from the ONE shared
@@ -1113,10 +1114,8 @@ def transaction_list(request):
     # site-based card view). Card rows cover every cycle (unless a date
     # filter is set) so the card's cycle dropdown can show any of them.
     accounts_grouped = _group_expenses_by_account(transactions_list)
-    card_rows_qs = (
-        _apply_expense_filters(request, admin_id, all_cycles=True)[0]
-        .exclude(reference__startswith=AUTO_SAL_PREFIX)
-    )
+    card_rows_qs = exclude_salary_rows(
+        _apply_expense_filters(request, admin_id, all_cycles=True)[0])
     try:
         card_txns = list(card_rows_qs)
     except Exception:
