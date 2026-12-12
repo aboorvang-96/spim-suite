@@ -282,6 +282,7 @@
       <p class="card-value" style="{% if cycle_net > 0 %}color:#10b981;{% elif cycle_net < 0 %}color:#ef4444;{% else %}color:#94a3b8;{% endif %}">
         {% if cycle_net > 0 %}+{% endif %}₹{{ cycle_net|floatformat:2 }}
       </p>
+      {% if cycle_opening %}<p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;">Includes ₹{{ cycle_opening|floatformat:2 }} carried forward</p>{% endif %}
     </div>
   </section>
 
@@ -388,7 +389,7 @@
   <style>
     /* Site-card additions — scoped to keep existing styling untouched */
     .site-stat-row {
-      display: grid !important; grid-template-columns: 1fr 1fr 1fr !important;
+      display: grid !important; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)) !important;
       gap: 10px !important; margin-bottom: 4px !important;
     }
     .site-stat {
@@ -401,6 +402,7 @@
       text-transform: uppercase !important; letter-spacing: 0.08em !important;
     }
     .site-stat .val { font-size: 15px !important; font-weight: 900 !important; }
+    .site-stat .val.opening { color: #334155 !important; }
     .site-stat .val.credit  { color: #10b981 !important; }
     .site-stat .val.debit   { color: #ef4444 !important; }
     .site-stat .val.bal-pos { color: #10b981 !important; }
@@ -606,12 +608,16 @@
           <select class="card-month-picker" title="View totals for a specific salary cycle">
             <option value="all">All Cycles</option>
             {% for m in group.month_options %}
-            <option value="{{ m.key }}"{% if m.key == current_month %} selected{% endif %}>{{ m.label }}</option>
+            <option value="{{ m.key }}"{% if m.key == group.active_cycle_key %} selected{% endif %}>{{ m.label }}</option>
             {% endfor %}
           </select>
         </div>
         <!-- CREDIT / DEBIT / BALANCE -->
         <div class="site-stat-row">
+          <div class="site-stat">
+            <span class="lbl">Opening (carried forward)</span>
+            <span class="val opening">{% if group.opening > 0 %}+{% endif %}₹{{ group.opening|floatformat:2 }}</span>
+          </div>
           <div class="site-stat">
             <span class="lbl">Credit</span>
             <span class="val credit">+₹{{ group.credit|floatformat:2 }}</span>
@@ -1739,5 +1745,24 @@
       }
     });
   })();
+</script>
+<script>
+// "Edit in Income" from the Expense Manager: /income/?edit_income=<pk>
+// opens that row's site card and puts the row into edit mode.
+window.addEventListener('load', function () {
+  var id = new URLSearchParams(window.location.search).get('edit_income');
+  if (!id || !/^[0-9]+$/.test(id)) return;
+  var row = document.querySelector('.inline-income-row[data-income-id="' + id + '"]');
+  if (!row) return;
+  var card = row.closest('.income-card-v5');
+  var panel = row.closest('.inline-income-panel');
+  if (panel && panel.hasAttribute('hidden')) {
+    var view = card && card.querySelector('[data-view-site]');
+    if (view) view.click();
+  }
+  var edit = row.querySelector('.inline-row-edit-btn');
+  if (edit) edit.click();
+  row.scrollIntoView({ block: 'center' });
+});
 </script>
 {% endblock %}

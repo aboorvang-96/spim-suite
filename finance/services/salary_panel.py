@@ -8,24 +8,20 @@ totals sum to the same figure the KPI tile / Salary Report PDF show —
 including pre-CUTOVER attendance that never emitted [AUTO-SAL:*]
 Transaction rows.
 
-Site casing is normalised to Projects.Site's canonical spelling where
-possible via projects.utils.sites_for_admin — the same rule Expense
-site cards use so both surfaces agree.
+The site list is the Expense site cards' own list, so both surfaces agree.
 """
 from decimal import Decimal
 
+from finance.services.site_cards import site_key
 
-def build_salary_panel(admin_id, cycle_start, cycle_end, seed_site_names=None):
-    """Return list[dict] — one entry per site in the shared cycle-sites union.
 
-    Single code path: driver is `finance.services.cycle_sites.sites_for_cycle`,
-    the same helper that seeds the expense cards. Cards and panel therefore
-    render the identical site set for the same cycle. When the caller passes
-    `seed_site_names` (a pre-narrowed list, e.g. after selected_sites
-    filtering), the panel restricts to that intersection so filtered card
-    views stay 1:1 with the panel.
+def build_salary_panel(cycle_start, salary_by_site, card_sites):
+    """Return one entry per site card, so every site shown on the page (and
+    therefore every site with salary in the cycle) is listed here too. Sites
+    without salary appear with total = ₹0, rows = [].
 
-    Sites without any salary in the cycle appear with total = ₹0, rows = [].
+    `salary_by_site` is build_site_ledger()['salary_by_site'];
+    `card_sites` is the list build_site_cards() returned.
     Ordering: alphabetical by label.
 
     Shape:
@@ -40,57 +36,24 @@ def build_salary_panel(admin_id, cycle_start, cycle_end, seed_site_names=None):
           ...
         ]
     """
-    from employees.views import compute_cycle_salary_by_site
-    from finance.services.cycle_sites import sites_for_cycle
-
-    # Per-site salary totals (Attendance-derived — includes pre-CUTOVER data).
-    by_site = compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end)
-
-    totals_by_key = {}
-    for raw_site, entries in by_site.items():
-        raw = (raw_site or '').strip()
-        if not raw:
-            continue
-        key = raw.lower()
-        bucket = totals_by_key.setdefault(
-            key,
-            {'total': Decimal('0'), 'rows_by_date': {}},
-        )
+    rows_by_site = {}
+    for raw_site, entries in salary_by_site.items():
+        by_date = rows_by_site.setdefault(site_key(raw_site), {})
         for entry in entries:
-            amount = entry['amount'] or Decimal('0')
-            bucket['total'] += amount
             d = entry['date']
-            bucket['rows_by_date'][d] = bucket['rows_by_date'].get(d, Decimal('0')) + amount
-
-    def _finalize_rows(rows_by_date):
-        rows = [{'date': d, 'amount': amt} for d, amt in rows_by_date.items()]
-        rows.sort(key=lambda r: (r['date'] or cycle_start), reverse=True)
-        return rows
-
-    # Shared driver — same union the expense cards render.
-    driver = sites_for_cycle(admin_id, cycle_start, cycle_end, module='expense')
-
-    # Optional intersection with the caller's pre-narrowed seed (e.g. when
-    # the user has applied a site filter). Keeps panel and cards 1:1.
-    if seed_site_names is not None:
-        allowed = {(n or '').strip().lower() for n in seed_site_names if n}
-        driver = [d for d in driver if d['site_name'].lower() in allowed]
+            by_date[d] = by_date.get(d, Decimal('0')) + (entry['amount'] or Decimal('0'))
 
     out = []
-    for entry in driver:
-        site_name = entry['site_name']
-        label     = entry['label']
-        bucket    = totals_by_key.get(site_name.lower())
-        if bucket is not None:
-            total = bucket['total']
-            rows  = _finalize_rows(bucket['rows_by_date'])
-        else:
-            total = Decimal('0')
-            rows  = []
+    for card in card_sites:
+        if not card['site_key']:
+            continue
+        by_date = rows_by_site.get(card['site_key'], {})
+        rows = [{'date': d, 'amount': amt} for d, amt in by_date.items()]
+        rows.sort(key=lambda r: (r['date'] or cycle_start), reverse=True)
         out.append({
-            'label': label,
-            'site':  site_name,
-            'total': total,
+            'label': card['label'],
+            'site':  card['site'],
+            'total': sum(by_date.values(), Decimal('0')),
             'rows':  rows,
         })
 

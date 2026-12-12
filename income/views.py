@@ -294,10 +294,18 @@ def income_list(request):
     _restrict = (
         {('' if s == 'UNASSIGNED' else _site_key(s)) for s in sites} if sites else None
     )
+    from finance.services.site_cards import build_site_ledger
+    ledger = build_site_ledger(admin_id, _cycle['start'], _cycle['end'])
+    # ?edit_income=<pk> (the Expense Manager's "Edit in Income" link): make
+    # sure that row's site card is on the page even if it has no money now.
+    _edit_pk = (request.GET.get('edit_income') or '').strip()
+    _extra_keys = {
+        _site_key(i.location_site) for i in incomes_list if str(i.pk) == _edit_pk
+    }
     sites_grouped = _group_incomes_by_site(
         incomes_list, request.user, seed_names=seed_site_names,
         cycle_start=_cycle['start'], cycle_end=_cycle['end'],
-        restrict_keys=_restrict,
+        restrict_keys=_restrict, ledger=ledger, extra_keys=_extra_keys,
     )
 
     # Salary Income side panel — mirrors the expense-side salary panel.
@@ -309,32 +317,12 @@ def income_list(request):
     )
 
     # Cycle-scoped KPI tiles (Total Credits / Total Debits / Net Balance).
-    # Both queries are tenant-scoped by admin_id and windowed to the
-    # current salary cycle. Credits sum EVERY Income row in the cycle
-    # (is_salary True + False). Debits sum every expense Transaction in
-    # the cycle regardless of reference shape (salary + standard).
-    from decimal import Decimal as _KD
-    from django.db.models import Sum as _KSum
-    _cycle_credits = (
-        Income.objects
-        .filter(admin_id=admin_id, date__gte=salary_cycle['start'], date__lte=salary_cycle['end'])
-        .aggregate(s=_KSum('amount'))['s'] or _KD('0')
-    )
-    # Total Debits = non-salary expense Transactions in cycle PLUS the
-    # true attendance-based salary accrual (via employees helper). Must
-    # NOT sum every Transaction — [AUTO-SAL:*] rows are incomplete for
-    # pre-cutover attendance and would undercount cycle payroll.
-    _non_salary_debit = (
-        FinanceTransaction.objects
-        .filter(admin_id=admin_id, type='expense',
-                date__gte=salary_cycle['start'], date__lte=salary_cycle['end'])
-        .exclude(reference__startswith='[AUTO-SAL:')
-        .aggregate(s=_KSum('amount'))['s'] or _KD('0')
-    )
-    from employees.views import compute_cycle_salary_total as _kpi_cycle_salary
-    _cycle_salary = _kpi_cycle_salary(admin_id, salary_cycle['start'], salary_cycle['end'])
-    _cycle_debits = (_non_salary_debit or _KD('0')) + _cycle_salary
-    _cycle_net = _cycle_credits - _cycle_debits
+    # Read from the same ledger as the site cards, so tiles == Σ cards.
+    # Net Balance includes what earlier cycles carried forward.
+    _cycle_credits = ledger['totals']['credit']
+    _cycle_debits = ledger['totals']['debit']
+    _cycle_opening = ledger['totals']['opening']
+    _cycle_net = _cycle_opening + _cycle_credits - _cycle_debits
     _cycle_range_label = '{} - {} {}'.format(
         salary_cycle['start'].strftime('%d %b'),
         salary_cycle['end'].strftime('%d %b'),
@@ -390,6 +378,7 @@ def income_list(request):
         'cycle_credits':       _cycle_credits,
         'cycle_debits':        _cycle_debits,
         'cycle_net':           _cycle_net,
+        'cycle_opening':       _cycle_opening,
         'cycle_range_label':   _cycle_range_label,
     })
 
@@ -646,7 +635,8 @@ def _group_incomes_by_account(qs):
 
 
 def _group_incomes_by_site(incomes, user, seed_names=None,
-                           cycle_start=None, cycle_end=None, restrict_keys=None):
+                           cycle_start=None, cycle_end=None, restrict_keys=None,
+                           ledger=None, extra_keys=()):
     """Income site cards — built by the SAME helper as the Expense cards
     (finance.services.site_cards.build_site_cards), so both pages show the
     same card set, the same "(No Site)" bucket and the same Credit / Debit
@@ -689,6 +679,8 @@ def _group_incomes_by_site(incomes, user, seed_names=None,
         seed_names=seed_names,
         row_groups=list(row_groups.values()),
         restrict_keys=restrict_keys,
+        ledger=ledger,
+        extra_keys=extra_keys,
     )
 
 

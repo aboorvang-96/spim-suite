@@ -573,8 +573,10 @@ async function addMasterValue(kind) {
     /* Employee data for Remove-Employee modal (all employees, unfiltered) */
     const SPIM_EMPLOYEES = [{% for emp in all_employees %}{"id":{{ emp.pk }},"name":"{{ emp.name|escapejs }}","empId":"{{ emp.employee_id|escapejs }}","role":"{{ emp.designation|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}];
 </script>
-{# One-shot prefill for the Add Employee modal when a prior submission failed
-   server-side validation. Populated by the view after a redirect. #}
+{% comment %}
+   One-shot prefill for the Add Employee modal when a prior submission failed
+   server-side validation. Populated by the view after a redirect.
+{% endcomment %}
 {{ add_prefill|json_script:"spim-add-prefill" }}
 <script>
     const SPIM_ADD_PREFILL = (function(){

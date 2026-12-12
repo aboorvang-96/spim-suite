@@ -678,7 +678,7 @@
     <style>
       /* Site-card additions — scoped to keep existing styling untouched */
       .site-stat-row {
-        display: grid !important; grid-template-columns: 1fr 1fr 1fr !important;
+        display: grid !important; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)) !important;
         gap: 10px !important; margin-bottom: 4px !important;
       }
       .site-stat {
@@ -691,6 +691,7 @@
         text-transform: uppercase !important; letter-spacing: 0.08em !important;
       }
       .site-stat .val { font-size: 15px !important; font-weight: 900 !important; }
+      .site-stat .val.opening { color: #334155 !important; }
       .site-stat .val.credit  { color: #10b981 !important; }
       .site-stat .val.debit   { color: #ef4444 !important; }
       .site-stat .val.bal-pos { color: #10b981 !important; }
@@ -970,7 +971,7 @@
                         <select class="card-month-picker" title="View totals for a specific salary cycle">
                             <option value="all">All Cycles</option>
                             {% for m in group.month_options %}
-                            <option value="{{ m.key }}"{% if m.key == current_month %} selected{% endif %}>{{ m.label }}</option>
+                            <option value="{{ m.key }}"{% if m.key == group.active_cycle_key %} selected{% endif %}>{{ m.label }}</option>
                             {% endfor %}
                         </select>
                     </div>
@@ -978,6 +979,10 @@
 
                 <!-- CREDIT (from Income module) / DEBIT / BALANCE -->
                 <div class="site-stat-row">
+                    <div class="site-stat">
+                        <span class="lbl">Opening (carried forward)</span>
+                        <span class="val opening">{% if group.opening > 0 %}+{% endif %}₹{{ group.opening|floatformat:2 }}</span>
+                    </div>
                     <div class="site-stat">
                         <span class="lbl">Credit</span>
                         <span class="val credit">+₹{{ group.credit|floatformat:2 }}</span>
@@ -1032,10 +1037,13 @@
                                 <tbody class="site-detail-tbody">
                                     {% for row in group.card_rows %}
                                     {% if row.kind == 'income' %}
-                                    {# Income row — read-only. Populates Credit/From/To only.
-                                       No data-* attrs, no JS hooks — inline edit must
-                                       never bind to this row. Other 8 cells render as
-                                       muted em-dashes so column alignment holds. #}
+                                    {% comment %}
+                                       Income row — read-only. Populates Credit/From/To only.
+                                       No inline-edit hooks: income is edited in the Income
+                                       module, reached through the link in the Action cell.
+                                       Other cells render as muted em-dashes so column
+                                       alignment holds.
+                                    {% endcomment %}
                                     <tr class="income-detail-row"
                                         data-month="{{ row.date|date:'Y-m' }}"
                                         data-date="{{ row.date|date:'Y-m-d' }}">
@@ -1050,13 +1058,18 @@
                                         <td>—</td>
                                         <td>—</td>
                                         <td>—</td>
-                                        <td style="text-align:center;">—</td>
+                                        <td style="text-align:center;white-space:nowrap;">
+                                            <a href="{% url 'income:list' %}?edit_income={{ row.id }}"
+                                               style="font-size:10px;font-weight:800;color:#2563eb;">Edit in Income</a>
+                                        </td>
                                     </tr>
                                     {% else %}
-                                    {# One row per (site, date). Each category cell is the
+                                    {% comment %}
+                                       One row per (site, date). Each category cell is the
                                        sum of that day's records in that category; a cell
                                        backed by more than one record (data-count > 1) is
-                                       read-only in edit mode. Saved via expenses:save_day. #}
+                                       read-only in edit mode. Saved via expenses:save_day.
+                                    {% endcomment %}
                                     {% with d=row.day %}
                                     <tr class="account-detail-row site-month-row site-day-row"
                                         data-month="{{ d.date|date:'Y-m' }}"
@@ -1103,7 +1116,7 @@
                         </div>
                         <div class="site-detail-actions">
                             <span style="font-size:11px;color:#64748b;font-weight:700;">
-                                {{ group.count }} expense{{ group.count|pluralize }}
+                                {{ group.count }} expense{{ group.count|pluralize }} across all cycles
                             </span>
                             <button type="button" class="btn-action-mini edit site-new-row-btn"
                                     style="background:#0f172a;color:#fff;border-color:#0f172a;">
@@ -2381,90 +2394,60 @@
       return '-₹' + Math.abs(n).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
     }
 
-    function fmtDayAmount(v) {
-      const n = Math.abs(parseFloat(v) || 0);
-      return '-₹' + n.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    // Salary cycle (26th -> 25th) a date falls in, as the 'YYYY-MM' key of
+    // its END month: the same key the card's cycle dropdown uses.
+    function cycleKeyFor(iso) {
+      const p = (iso || '').split('-').map(Number);
+      let y = p[0], m = p[1];
+      if (p[2] >= 26) { m += 1; if (m > 12) { m = 1; y += 1; } }
+      return y + '-' + String(m).padStart(2, '0');
     }
 
-    // Paint a (site, date) row from the server's day dict
-    // {date, cats:{key:{amount,count}}, pks:[], remarks, count}.
-    function paintDayRow(row, day) {
-      row.dataset.date    = day.date || '';
-      row.dataset.month   = (day.date || '').slice(0, 7);
-      row.dataset.pks     = (day.pks || []).join(',');
-      row.dataset.remarks = day.remarks || '';
-      delete row.dataset._originalHtml;
-      row.classList.remove('is-editing');
-
-      const dateCell = row.querySelector('.cell-date');
-      if (dateCell) dateCell.textContent = fmtDateDisplay(day.date);
-      ['.credit', '.cell-from', '.cell-to'].forEach(function (sel) {
-        const c = row.querySelector(sel); if (c) c.textContent = '—';
+    // Show only the rows dated inside the card's selected cycle.
+    function applyRowCycle(card) {
+      const sel = card.querySelector('.card-month-picker');
+      const key = sel ? (sel.value || '') : '';
+      card.querySelectorAll('.site-detail-tbody tr[data-date]:not(.site-new-row)').forEach(function (tr) {
+        const show = !key || key === 'all' || cycleKeyFor(tr.dataset.date) === key;
+        tr.classList.toggle('site-month-hidden', !show);
       });
-      row.querySelectorAll('.cat-cell').forEach(function (td) {
-        const c = (day.cats || {})[td.dataset.cat] || { amount: '0', count: 0 };
-        const count = parseInt(c.count || 0, 10) || 0;
-        td.dataset.count  = String(count);
-        td.dataset.amount = count ? String(c.amount) : '';
-        td.classList.remove('cat-locked');
-        td.removeAttribute('title');
-        td.textContent = count ? fmtDayAmount(c.amount) : '';
-        if (count > 1) {
-          const s = document.createElement('span');
-          s.className = 'cat-multi';
-          s.title = count + ' separate entries';
-          s.textContent = ' ×' + count;
-          td.appendChild(s);
-        }
-      });
-      const remarksCell = row.querySelector('.cell-remarks');
-      if (remarksCell) remarksCell.textContent = day.remarks || '-';
-      const lastTd = row.cells[row.cells.length - 1];
-      if (lastTd) {
-        lastTd.innerHTML =
-          '<button type="button" class="btn-action-mini edit row-edit-btn">Edit</button> ' +
-          '<button type="button" class="btn-action-mini delete row-day-delete-btn">Del</button>';
-      }
     }
 
-    // Apply a save/delete response. There is exactly one visible row per
-    // date: Add Row on a date already listed updates THAT row (the server
-    // upserted into it) instead of appending a second one.
-    function applyDayResult(row, day, isNew) {
-      const tbody = row.parentNode;
-      if (!tbody) return;
-      let target = isNew ? null : row;
-      tbody.querySelectorAll('tr.site-day-row:not(.site-new-row)').forEach(function (tr) {
-        if (tr === target || tr.dataset.date !== day.date) return;
-        if (!target) target = tr; else tr.remove();
-      });
-      if (isNew) {
-        // Reset the hidden +Add Row template for the next click.
-        exitRowEdit(row, true);
-        row.setAttribute('hidden', '');
+    // After a save/delete, reload so Debit, Balance, the top tiles and the
+    // salary panel are all recomputed, then reopen the same card.
+    const REOPEN_KEY = 'expense_reopen_card';
+    function reloadKeepingPlace(row, savedDate) {
+      const card = row.closest('.expense-card-v5');
+      if (card) {
+        const sel = card.querySelector('.card-month-picker');
+        let cycle = sel ? sel.value : '';
+        if (savedDate && cycle !== 'all') cycle = cycleKeyFor(savedDate);
+        try {
+          sessionStorage.setItem(REOPEN_KEY, JSON.stringify(
+            { site: card.dataset.siteKey, cycle: cycle, y: window.scrollY }));
+        } catch (_) {}
       }
-      if (!day.count) {
-        if (target) target.remove();
-        return;
+      window.location.reload();
+    }
+
+    function reopenSavedCard() {
+      let state = null;
+      try {
+        state = JSON.parse(sessionStorage.getItem(REOPEN_KEY) || 'null');
+        sessionStorage.removeItem(REOPEN_KEY);
+      } catch (_) {}
+      if (!state || !expenseGrid) return;
+      const card = Array.from(expenseGrid.querySelectorAll('.expense-card-v5'))
+        .find(function (c) { return c.dataset.siteKey === state.site; });
+      if (!card) return;
+      const sel = card.querySelector('.card-month-picker');
+      if (sel && Array.from(sel.options).some(function (o) { return o.value === state.cycle; })) {
+        sel.value = state.cycle;
+        applyCardMonthlySummary(card, sel.value);
       }
-      if (!target) {
-        target = row.cloneNode(true);
-        target.classList.remove('site-new-row');
-        target.classList.add('site-month-row');
-        target.removeAttribute('hidden');
-        target.removeAttribute('data-site-name');
-        // Keep the table in date order (income/expense rows both carry data-date).
-        let before = row;
-        const rows = tbody.querySelectorAll('tr[data-date]:not(.site-new-row)');
-        for (let i = 0; i < rows.length; i++) {
-          if ((rows[i].dataset.date || '') > day.date) { before = rows[i]; break; }
-        }
-        tbody.insertBefore(target, before);
-      }
-      paintDayRow(target, day);
-      const panel = tbody.closest('.site-detail-panel');
-      const emptyRow = panel && panel.querySelector('.empty-row');
-      if (emptyRow) emptyRow.remove();
+      const view = card.querySelector('.site-card-view-btn');
+      if (view) view.click();
+      window.scrollTo(0, state.y || 0);
     }
 
     async function postDay(fd) {
@@ -2498,7 +2481,7 @@
       try {
         const r = await postDay(payload.fd);
         if (r.ok) {
-          applyDayResult(row, r.data.day, payload.isNew);
+          reloadKeepingPlace(row, payload.date);
         } else {
           alert((r.data && (r.data.message || r.data.error)) || 'Could not save the row.');
         }
@@ -2520,7 +2503,7 @@
       fd.set('pks', pks.join(','));
       try {
         const r = await postDay(fd);
-        if (r.ok) applyDayResult(row, r.data.day, false);
+        if (r.ok) reloadKeepingPlace(row, '');
         else alert((r.data && r.data.message) || 'Could not delete.');
       } catch (err) {
         alert('Network error. Please try again.');
@@ -2545,17 +2528,7 @@
             // Fix 1 — apply the card-header month filter to the panel rows
             // immediately on open so they match the currently-selected month
             // (the in-panel "Monthly View" picker has been removed).
-            const _cardSel = card.querySelector('.card-month-picker');
-            const _mv = _cardSel ? (_cardSel.value || '') : '';
-            const _showAll = !_mv || _mv === 'all';
-            panel.querySelectorAll('.site-month-row').forEach(function (tr) {
-              if (tr.classList.contains('site-new-row')) return;
-              if (_showAll || (tr.dataset.month || '') === _mv) {
-                tr.classList.remove('site-month-hidden');
-              } else {
-                tr.classList.add('site-month-hidden');
-              }
-            });
+            applyRowCycle(card);
           } else {
             panel.setAttribute('hidden', '');
             card.classList.remove('is-expanded');
@@ -2715,18 +2688,7 @@
           // Fix 1 — also filter the detail-panel rows by month so the card
           // header dropdown is the single source of truth (the redundant
           // "Monthly View" picker inside the panel has been removed).
-          const panel = card.querySelector('.site-detail-panel');
-          if (panel) {
-            const showAll = !monthVal || monthVal === 'all';
-            panel.querySelectorAll('.site-month-row').forEach(function (tr) {
-              if (tr.classList.contains('site-new-row')) return;
-              if (showAll || (tr.dataset.month || '') === monthVal) {
-                tr.classList.remove('site-month-hidden');
-              } else {
-                tr.classList.add('site-month-hidden');
-              }
-            });
-          }
+          applyRowCycle(card);
           return;
         }
       });
@@ -2766,6 +2728,13 @@
         credit  = parseFloat(m.credit)  || 0;
         debit   = parseFloat(m.debit)   || 0;
         balance = (parseFloat(m.balance) || (credit - debit));
+      }
+
+      const openingEl = card.querySelector('.site-stat .val.opening');
+      if (openingEl) {
+        const m = monthKey && monthKey !== 'all' ? (monthly[monthKey] || {}) : totals;
+        const opening = parseFloat(m.opening) || 0;
+        openingEl.textContent = (opening > 0 ? '+' : opening < 0 ? '-' : '') + '₹' + _fmtTile(opening);
       }
 
       const creditEl  = card.querySelector('.site-stat .val.credit');
@@ -2818,10 +2787,12 @@
       document.addEventListener('DOMContentLoaded', function () {
         initCardMonthSummaries();
         applySiteAccentColors();
+        reopenSavedCard();
       });
     } else {
       initCardMonthSummaries();
       applySiteAccentColors();
+      reopenSavedCard();
     }
 
     function populateMonthPicker(panel) {

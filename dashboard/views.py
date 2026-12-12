@@ -9,6 +9,9 @@ from income.models import Income
 from projects.models import Project
 from invoices.models import Invoice
 from accounts.views import get_admin_id
+from accounts.cycle_utils import get_salary_cycle
+from accounts.date_utils import today_ist
+from finance.services.site_cards import build_site_ledger
 from dateutil.relativedelta import relativedelta
 from .models import CompanySettings
 from .forms import CompanySettingsForm
@@ -34,6 +37,12 @@ def index(request):
     # Total income = Income model only (canonical income source, matches Reports)
     total_income  = income_qs.aggregate(t=Sum('amount'))['t'] or 0
     total_expense = txns.filter(type='expense').aggregate(t=Sum('amount'))['t'] or 0
+    if user.is_admin:
+        # Same ledger as the Expense / Income pages: salary is the
+        # attendance-based figure, not the incomplete [AUTO-SAL:*] rows.
+        cycle = get_salary_cycle(today_ist())
+        all_time = build_site_ledger(admin_id, cycle['start'], cycle['end'])['all_time']
+        total_income, total_expense = all_time['credit'], all_time['debit']
 
     chart = []
     for i in range(5, -1, -1):

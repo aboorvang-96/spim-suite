@@ -7,6 +7,8 @@ against it. That way any site an admin adds in Attendance or Projects shows
 up immediately as an editable zero-row card in Expense + Income.
 """
 
+import datetime
+
 from finance.models import Transaction
 
 
@@ -270,33 +272,42 @@ def _cycle_options(cycle_keys):
     return opts
 
 
+def _next_cycle_key(key):
+    y, m = int(key[:4]), int(key[5:7])
+    return f'{y + 1}-01' if m == 12 else f'{y}-{m + 1:02d}'
+
+
 def build_site_ledger(admin_id, cycle_start, cycle_end):
-    """Per-site Credit / Debit for the Income + Expense site cards.
+    """THE source of site and cycle money totals. Income + Expense site cards,
+    both pages' top tiles, the Salary Expenses panel and the Dashboard read
+    this, so they cannot disagree. Computed live; nothing is stored.
 
-    Active cycle [cycle_start, cycle_end] (the figures shown on the card):
-      credit = every Income row dated in the cycle (same rows the Income
-               "Total Credits" KPI sums);
-      debit  = non-salary expense Transactions in the cycle
+    Per site and 26→25 cycle:
+      credit = every Income row dated in the cycle
+      debit  = every non-[AUTO-SAL] expense Transaction in the cycle
                + attendance-based salary per working site
-                 (employees.views.compute_cycle_salary_by_site, which
-                 sum-matches compute_cycle_salary_total).
-    So Σ card debits == the "Total Debits" / "Total Expenses" KPI.
+                 (employees.views.compute_cycle_salary_by_site; the
+                 [AUTO-SAL:*] rows are its incomplete shadow)
+      opening = closing balance of the previous cycle (surplus AND
+                overspend carry forward)
+      balance = opening + credit - debit
 
-    Other cycles (card dropdown history): Income rows + every expense
-    Transaction including [AUTO-SAL:*] salary rows, bucketed by 26→25
-    cycle.
+    Salary is computed for the selected cycle and for every earlier or later
+    cycle that has attendance. A cycle with no attendance gets no salary, so
+    the no-attendance base-salary fallback cannot invent history.
 
-    Returns {'credit', 'debit', 'display', 'latest', 'by_cycle',
-    'active_key'} — all keyed by site_key().
+    All site maps are keyed by site_key().
     """
     from collections import defaultdict
     from decimal import Decimal as D
     from accounts.cycle_utils import get_salary_cycle
+    from accounts.date_utils import today_ist
 
-    credit = defaultdict(lambda: D('0'))
-    debit = defaultdict(lambda: D('0'))
+    zero = D('0')
+    credit = defaultdict(lambda: defaultdict(lambda: zero))
+    manual = defaultdict(lambda: defaultdict(lambda: zero))
+    salary = defaultdict(lambda: defaultdict(lambda: zero))
     display, latest = {}, {}
-    by_cycle = defaultdict(lambda: defaultdict(lambda: {'credit': D('0'), 'debit': D('0')}))
     _ck_cache = {}
 
     def _ck(d):
@@ -312,54 +323,88 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
             latest[k] = d
 
     active_key = _ck(cycle_end)
+    current_key = _ck(today_ist())
 
     try:
         from income.models import Income
         for i in Income.objects.filter(admin_id=admin_id).only('amount', 'location_site', 'date'):
             k = site_key(i.location_site)
-            amt = i.amount or D('0')
             _seen(k, i.location_site, i.date)
             if i.date:
-                by_cycle[k][_ck(i.date)]['credit'] += amt
-                if cycle_start <= i.date <= cycle_end:
-                    credit[k] += amt
+                credit[k][_ck(i.date)] += i.amount or zero
     except Exception:
-        pass
+        import logging
+        logging.getLogger(__name__).exception(
+            "build_site_ledger: income read failed admin=%s", admin_id)
 
     for t in (Transaction.objects.filter(admin_id=admin_id, type='expense')
               .only('amount', 'location_site', 'date', 'reference')):
         k = site_key(t.location_site)
-        amt = t.amount or D('0')
         _seen(k, t.location_site, t.date)
-        if t.date:
-            by_cycle[k][_ck(t.date)]['debit'] += amt
-            is_sal = (t.reference or '').startswith(AUTO_SAL_PREFIX)
-            if not is_sal and cycle_start <= t.date <= cycle_end:
-                debit[k] += amt
+        if t.date and not (t.reference or '').startswith(AUTO_SAL_PREFIX):
+            manual[k][_ck(t.date)] += t.amount or zero
 
+    salary_by_site = {}
     try:
+        from attendance.models import AttendanceRecord
         from employees.views import compute_cycle_salary_by_site
-        for raw, rows in compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end).items():
-            k = site_key(raw)
-            amt = sum((r['amount'] or D('0')) for r in rows)
-            if amt:
-                debit[k] += amt
-                _seen(k, raw, max((r['date'] for r in rows if r.get('date')), default=None))
+        salary_keys = {
+            _ck(d) for d in AttendanceRecord.objects
+            .filter(employee__admin_id=admin_id, date__lte=today_ist())
+            .values_list('date', flat=True).distinct() if d
+        }
+        salary_keys.add(active_key)
+        for ck in salary_keys:
+            c = get_salary_cycle(datetime.date(int(ck[:4]), int(ck[5:7]), 25))
+            by_site = compute_cycle_salary_by_site(admin_id, c['start'], c['end'])
+            if ck == active_key:
+                salary_by_site = by_site
+            for raw, rows in by_site.items():
+                amt = sum((r['amount'] or zero) for r in rows)
+                if amt:
+                    k = site_key(raw)
+                    salary[k][ck] += amt
+                    _seen(k, raw, max((r['date'] for r in rows if r.get('date')), default=None))
     except Exception:
         import logging
         logging.getLogger(__name__).exception(
             "build_site_ledger: salary-by-site failed admin=%s", admin_id)
 
-    # The active cycle always shows the KPI-consistent figures.
-    for k in set(by_cycle) | set(credit) | set(debit):
-        by_cycle[k][active_key] = {'credit': credit.get(k, D('0')),
-                                   'debit': debit.get(k, D('0'))}
+    by_cycle = {}
+    active = {'credit': {}, 'debit': {}, 'opening': {}}
+    totals = dict.fromkeys(('credit', 'non_salary', 'salary', 'debit', 'opening'), zero)
+    all_time = dict.fromkeys(('credit', 'debit'), zero)
+
+    for k in set(credit) | set(manual) | set(salary):
+        used = set(credit.get(k, {})) | set(manual.get(k, {})) | set(salary.get(k, {}))
+        ck = min(used | {active_key})
+        last = max(used | {active_key, current_key})
+        running, rows = zero, {}
+        while ck <= last:
+            c = credit.get(k, {}).get(ck, zero)
+            m = manual.get(k, {}).get(ck, zero)
+            sal = salary.get(k, {}).get(ck, zero)
+            rows[ck] = {'opening': running, 'credit': c, 'debit': m + sal,
+                        'balance': running + c - m - sal}
+            running = rows[ck]['balance']
+            all_time['credit'] += c
+            all_time['debit'] += m + sal
+            if ck == active_key:
+                totals['non_salary'] += m
+                totals['salary'] += sal
+            ck = _next_cycle_key(ck)
+        by_cycle[k] = rows
+        for field in ('credit', 'debit', 'opening'):
+            active[field][k] = rows[active_key][field]
+            totals[field] += rows[active_key][field]
 
     return {
-        'credit': dict(credit), 'debit': dict(debit),
+        'credit': active['credit'], 'debit': active['debit'],
+        'opening': active['opening'],
         'display': display, 'latest': latest,
-        'by_cycle': {k: dict(v) for k, v in by_cycle.items()},
-        'active_key': active_key,
+        'by_cycle': by_cycle, 'active_key': active_key,
+        'totals': totals, 'all_time': all_time,
+        'salary_by_site': salary_by_site,
     }
 
 
@@ -369,12 +414,13 @@ def _accent_index(name, palette_len=8):
 
 
 def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
-                     row_groups=None, restrict_keys=None, show_no_site=False):
+                     row_groups=None, restrict_keys=None, show_no_site=False,
+                    ledger=None, extra_keys=()):
     """Site cards for /income/ AND /expenses/ — one card set, one figure rule.
 
-    * Card set = seed sites ∪ every site with non-zero Credit/Debit in the
-      cycle. A non-zero site is never dropped, so Σ card figures always
-      equals the KPI totals.
+    * Card set = seed sites ∪ every site with a non-zero Opening, Credit or
+      Debit in the cycle. A non-zero site is never dropped, so Σ card figures
+      always equals the KPI totals.
     * Blank / "(No Site)" rows form exactly one "(No Site)" card
       (key ''), shown when it has money or rows, or when show_no_site.
     * `row_groups` — the page's own grouped row dicts (each with a
@@ -387,7 +433,7 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
     import json as _json
     from decimal import Decimal as D
 
-    ledger = build_site_ledger(admin_id, cycle_start, cycle_end)
+    ledger = ledger or build_site_ledger(admin_id, cycle_start, cycle_end)
     groups = {g['site_key']: g for g in (row_groups or [])}
 
     seed_disp = {}
@@ -399,9 +445,9 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
     # Card set depends ONLY on (seed, cycle figures) — never on which rows a
     # page happened to load — so /income/ and /expenses/ always render the
     # identical card set for the same cycle.
-    keys = set(seed_disp)
-    keys |= {k for k, v in ledger['credit'].items() if v}
-    keys |= {k for k, v in ledger['debit'].items() if v}
+    keys = set(seed_disp) | set(extra_keys)
+    for field in ('opening', 'credit', 'debit'):
+        keys |= {k for k, v in ledger[field].items() if v}
     if show_no_site:
         keys.add('')
     if restrict_keys is not None:
@@ -425,9 +471,11 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
         d = ledger['debit'].get(k, D('0'))
         g['site'] = disp
         g['site_key'] = k
+        o = ledger['opening'].get(k, D('0'))
+        g['opening'] = o
         g['credit'] = c
         g['debit'] = d
-        g['balance'] = c - d
+        g['balance'] = o + c - d
         g['latest_date'] = ledger['latest'].get(k) or g.get('latest_date')
         label = disp
         if k and client_site_label:
@@ -437,17 +485,18 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
                 label = disp
         g['label'] = label
         bc = dict(ledger['by_cycle'].get(k, {}))
-        bc.setdefault(ledger['active_key'], {'credit': c, 'debit': d})
+        bc.setdefault(ledger['active_key'],
+                      {'opening': o, 'credit': c, 'debit': d, 'balance': o + c - d})
         g['monthly_json'] = _json.dumps({
-            m: {'credit': float(v['credit']), 'debit': float(v['debit']),
-                'balance': float(v['credit'] - v['debit'])}
+            m: {field: float(amount) for field, amount in v.items()}
             for m, v in bc.items()
         })
         # "All Cycles" option = sum over every cycle in the dropdown.
         tc = sum((v['credit'] for v in bc.values()), D('0'))
         td = sum((v['debit'] for v in bc.values()), D('0'))
         g['totals_json'] = _json.dumps({
-            'credit': float(tc), 'debit': float(td), 'balance': float(tc - td),
+            'opening': 0.0, 'credit': float(tc), 'debit': float(td),
+            'balance': float(tc - td),
         })
         g['month_options'] = _cycle_options(bc.keys())
         g['active_cycle_key'] = ledger['active_key']

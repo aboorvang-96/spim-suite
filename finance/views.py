@@ -162,7 +162,7 @@ def _site_color_index(name):
     return total % len(SITE_ACCENT_PALETTE)
 
 
-def _group_expenses_by_site(expenses, user, seed_names=None):
+def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=None):
     """
     Site-based card view for the Expense page (Income/Expense restructure).
 
@@ -214,18 +214,11 @@ def _group_expenses_by_site(expenses, user, seed_names=None):
     site_disp   = {}
     income_dates = {}
     credit_by_cycle = {}
-    # Per-card Credit table rows — Income entries filtered to the CURRENT
-    # cycle and is_salary=False. Keyed by site_key so we can splice into
-    # each group dict after grouping. Salary-income rows live in the
-    # separate Salary Income panel on /income/ and must not appear here.
+    # Per-card Credit table rows — non-salary Income entries of every cycle,
+    # each tagged with its cycle so the card's cycle dropdown can filter
+    # them. Salary-income rows live in the separate Salary Income panel on
+    # /income/ and must not appear here.
     income_rows_by_site = {}
-    try:
-        _current_cycle = get_salary_cycle(today_ist())
-        _cy_start = _current_cycle['start']
-        _cy_end   = _current_cycle['end']
-    except Exception:
-        _cy_start = None
-        _cy_end   = None
     try:
         from income.models import Income
         income_qs = Income.objects.filter(admin_id=admin_id).only(
@@ -244,11 +237,10 @@ def _group_expenses_by_site(expenses, user, seed_names=None):
                 prev = income_dates.get(key)
                 if prev is None or i.date > prev:
                     income_dates[key] = i.date
-            # Per-card Credit table row — current cycle, non-salary only.
+            # Per-card Credit table row — non-salary only.
             if (
-                not i.is_salary
-                and i.date and _cy_start and _cy_end
-                and _cy_start <= i.date <= _cy_end
+                not i.is_salary and i.date
+                and (income_date_filter is None or income_date_filter(i.date))
             ):
                 income_rows_by_site.setdefault(key, []).append({
                     'id':           i.id,
@@ -266,12 +258,10 @@ def _group_expenses_by_site(expenses, user, seed_names=None):
         credit_by_cycle = {}
         income_rows_by_site = {}
 
-    # Stable ordering per card: date asc, id asc. Drop id after sort — the
-    # template only needs the four visible fields.
+    # Stable ordering per card: date asc, id asc. The
+    # template needs the id for its "Edit in Income" link.
     for _lst in income_rows_by_site.values():
         _lst.sort(key=lambda r: (r['date'], r['id']))
-        for _r in _lst:
-            _r.pop('id', None)
 
     debit_by_cycle = {}
     groups = {}
@@ -367,8 +357,7 @@ def _group_expenses_by_site(expenses, user, seed_names=None):
             key=lambda x: (x.date or _dt.date.min),
             reverse=True,
         )
-        # Attach per-card Credit table rows (current cycle, non-salary
-        # Income only). Empty list when the site has no qualifying rows.
+        # Attach per-card Credit table rows (non-salary Income only). Empty list when the site has no qualifying rows.
         g['income_rows'] = income_rows_by_site.get(g['site_key'], [])
         # Merged row stream for the single-table card layout. Rows are
         # sorted date ASC; on the same date Income rows sort BEFORE
@@ -381,7 +370,9 @@ def _group_expenses_by_site(expenses, user, seed_names=None):
         for _inc in g['income_rows']:
             _combined.append({
                 'kind':         'income',
+                'id':           _inc['id'],
                 'date':         _inc['date'],
+                'cycle':        _cycle_key_for(_inc['date']),
                 'amount':       _inc['amount'],
                 'from_account': _inc['from_account'],
                 'to_account':   _inc['to_account'],
@@ -397,6 +388,7 @@ def _group_expenses_by_site(expenses, user, seed_names=None):
             _combined.append({
                 'kind': 'expense',
                 'date': _d,
+                'cycle': _cycle_key_for(_d),
                 'day':  _build_day_row(_d, _txns),
             })
         _combined.sort(key=lambda r: (
@@ -886,7 +878,7 @@ def _parse_iso_date(raw):
         return None
 
 
-def _apply_expense_filters(request, admin_id):
+def _apply_expense_filters(request, admin_id, all_cycles=False):
     """
     Parse the Expense page's querystring filters and apply them to a
     Transaction queryset. Returns (qs, filters, has_explicit_filter,
@@ -962,7 +954,10 @@ def _apply_expense_filters(request, admin_id):
         qs = qs.filter(date__startswith=month)
     else:
         # No manual date narrowing → apply the salary cycle window.
-        qs = qs.filter(date__gte=cycle_start, date__lte=cycle_end)
+        # all_cycles=True (site-card rows) leaves it off: the card's own
+        # dropdown filters rows by cycle in the browser.
+        if not all_cycles:
+            qs = qs.filter(date__gte=cycle_start, date__lte=cycle_end)
         cycle_scope_active = True
 
     # Legacy alias — the template gates the banner on `today_default_active`.
@@ -1041,13 +1036,6 @@ def transaction_list(request):
      today_default_active, cycle_start, cycle_end, cycle_label) = \
         _apply_expense_filters(request, admin_id)
 
-    # KPI window — canonical 26→25 cycle, same helper as Income Manager
-    # and Salary Management.
-    from accounts.cycle_utils import get_salary_cycle as _kpi_get_cycle
-    from accounts.date_utils import today_ist as _kpi_today
-    _kpi_cycle = _kpi_get_cycle(_kpi_today())
-    _kpi_start, _kpi_end = _kpi_cycle['start'], _kpi_cycle['end']
-
     # This-cycle split — salary vs non-salary. The cycle window is
     # already applied to `qs`; split by the AUTO-SAL marker prefix.
     # Both querysets are ALSO consumed downstream (site cards / inline
@@ -1057,13 +1045,13 @@ def transaction_list(request):
     non_salary_qs = qs.exclude(reference__startswith=AUTO_SAL_PREFIX)
     total_non_salary_expense = non_salary_qs.aggregate(t=Sum('amount'))['t'] or 0
 
-    # This-cycle SALARY total — recomputed from AttendanceRecord via the
-    # shared employees.views helper so the tile matches the Salary Report
-    # PDF and Salary Management's Total Payout. The [AUTO-SAL:*]
-    # Transaction rows are incomplete for pre-cutover attendance and must
-    # not be used for KPIs.
-    from employees.views import compute_cycle_salary_total as _kpi_cycle_salary
-    total_salary_expense = float(_kpi_cycle_salary(admin_id, _kpi_start, _kpi_end))
+    # Selected-cycle salary and the site figures come from the ONE shared
+    # ledger (finance.services.site_cards), the same one /income/ and the
+    # Dashboard read. The [AUTO-SAL:*] Transaction rows are incomplete for
+    # pre-cutover attendance and must not be used for totals.
+    from finance.services.site_cards import build_site_ledger
+    ledger = build_site_ledger(admin_id, cycle_start, cycle_end)
+    total_salary_expense = float(ledger['totals']['salary'])
 
     # Total Expenses = non-salary Transactions + true cycle salary accrual.
     # Avoids the double-count / under-count that would occur if we summed
@@ -1135,19 +1123,40 @@ def transaction_list(request):
     )
 
     # Group the filtered transactions by Account (legacy) and Site (new
-    # site-based card view, Income/Expense restructure). The site card uses
-    # live Income totals as Credit — never duplicated. Salary rows were
-    # already stripped from transactions_list; the seed above may include
-    # salary-only sites so they still render as empty cards.
+    # site-based card view). Card rows cover every cycle (unless a date
+    # filter is set) so the card's cycle dropdown can show any of them.
     accounts_grouped = _group_expenses_by_account(transactions_list)
-    sites_grouped    = _group_expenses_by_site(transactions_list, request.user, seed_names=seed_site_names)
+    card_rows_qs = (
+        _apply_expense_filters(request, admin_id, all_cycles=True)[0]
+        .exclude(reference__startswith=AUTO_SAL_PREFIX)
+    )
+    try:
+        card_txns = list(card_rows_qs)
+    except Exception:
+        card_txns = list(card_rows_qs.defer('expense_category'))
+        for _t in card_txns:
+            _t.__dict__['expense_category'] = ''
+
+    _exact = _parse_iso_date(filters.get('date'))
+    _from = _parse_iso_date(filters.get('from_date'))
+    _to = _parse_iso_date(filters.get('to_date'))
+    _month = filters.get('month') or ''
+
+    def _income_date_filter(d):
+        if _exact:
+            return d == _exact
+        if _from or _to:
+            return (not _from or d >= _from) and (not _to or d <= _to)
+        return not _month or d.isoformat().startswith(_month)
+
+    sites_grouped = _group_expenses_by_site(
+        card_txns, request.user, seed_names=seed_site_names,
+        income_date_filter=_income_date_filter,
+    )
 
     # Card figures + card set come from the SAME helper /income/ uses
-    # (finance.services.site_cards.build_site_cards): credit = Income in
-    # the cycle, debit = non-salary expenses in the cycle + attendance
-    # salary per site, one "(No Site)" card for blank-site money. The
-    # grouping above only supplies each card's row lists; its figures
-    # (which were built from the first 200 rows only) are overwritten.
+    # (finance.services.site_cards.build_site_cards). The grouping above
+    # only supplies each card's row lists.
     from finance.services.site_cards import build_site_cards, site_key as _sk
     _site_filter = filters.get('sites') or []
     sites_grouped = build_site_cards(
@@ -1158,6 +1167,7 @@ def transaction_list(request):
             {('' if s == 'UNASSIGNED' else _sk(s)) for s in _site_filter}
             if _site_filter else None
         ),
+        ledger=ledger,
     )
     has_unassigned = has_unassigned_transactions(admin_id, txn_type='expense')
 
@@ -1206,8 +1216,7 @@ def transaction_list(request):
     # the top summary card.
     from finance.services.salary_panel import build_salary_panel
     salary_panel = build_salary_panel(
-        admin_id, cycle_start, cycle_end,
-        seed_site_names=seed_site_names,
+        cycle_start, ledger['salary_by_site'], sites_grouped,
     )
 
     # Available cycles for the top filter dropdown AND every per-card
