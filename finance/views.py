@@ -1538,6 +1538,115 @@ def _row_category_amounts(t):
     return {c: (amt if c == cat else 0.0) for c in EXPORT_CATEGORIES}
 
 
+def _export_data(request):
+    """What the PDF and Excel exports print, built to match the screen: the
+    filtered non-salary rows plus the counted-once salary as one line per
+    site and cycle.
+
+    Salary follows the date window and the site filter. It has no category,
+    account, source or description, so those filters leave it out. With only
+    the cycle (and optionally sites) selected, Opening and Credit come from
+    the same ledger as the site cards.
+
+    Returns (filters, sites, totals).
+    """
+    from decimal import Decimal as _D
+    from types import SimpleNamespace
+    from finance.services.salary_ledger import salary_lines
+    from finance.services.site_cards import (
+        NO_SITE_LABEL, build_site_ledger, site_key,
+    )
+    from income.models import Income
+
+    admin_id = get_admin_id(request.user)
+    result = _apply_expense_filters(request, admin_id)
+    qs, filters = exclude_salary_rows(result[0]), result[1]
+    cycle_start, cycle_end = result[6], result[7]
+
+    exact = _parse_iso_date(filters['date'])
+    from_date = _parse_iso_date(filters['from_date'])
+    to_date = _parse_iso_date(filters['to_date'])
+    month = filters['month']
+    start, end = cycle_start, cycle_end
+    if exact:
+        start = end = exact
+    elif from_date or to_date:
+        start, end = from_date, to_date
+    elif month:
+        start = _parse_iso_date(f'{month}-01')
+        if start:
+            end = (start + datetime.timedelta(days=32)).replace(day=1) \
+                - datetime.timedelta(days=1)
+        else:
+            start, end = cycle_start, cycle_end
+    cycle_scope = not (exact or from_date or to_date or month)
+    plain = not any(filters[k] for k in
+                    ('categories', 'accounts', 'income_sources', 'search'))
+    wanted = {('' if s == 'UNASSIGNED' else site_key(s))
+              for s in filters['sites']} or None
+
+    try:
+        rows = list(qs.order_by('location_site', 'date'))
+    except Exception:
+        rows = list(qs.defer('expense_category').order_by('location_site', 'date'))
+        for _t in rows:
+            _t.__dict__.setdefault('expense_category', '')
+
+    if plain:
+        for line in salary_lines(admin_id, start, end):
+            if wanted is None or site_key(line['site']) in wanted:
+                rows.append(SimpleNamespace(
+                    date=line['date'], amount=line['amount'],
+                    location_site=line['site'], expense_category='',
+                    payment_by='', vendor='', salary_line=True,
+                    description=f"Salary, cycle ending {line['cycle']}",
+                ))
+
+    sites = {}
+
+    def _group(raw):
+        key = site_key(raw)
+        g = sites.get(key)
+        if g is None:
+            g = sites[key] = {
+                'site': (raw or '').strip() if key else NO_SITE_LABEL,
+                'rows': [], 'opening': _D('0'), 'credit': _D('0'),
+                'debit': _D('0'),
+            }
+        return g
+
+    for t in rows:
+        g = _group(t.location_site)
+        g['rows'].append(t)
+        g['debit'] += t.amount or _D('0')
+
+    if cycle_scope and plain:
+        ledger = build_site_ledger(admin_id, cycle_start, cycle_end)
+        for field in ('opening', 'credit'):
+            for key, amount in ledger[field].items():
+                if amount and (wanted is None or key in wanted):
+                    _group(ledger['display'].get(key) or key)[field] = amount
+    else:
+        income_qs = Income.objects.filter(admin_id=admin_id)
+        if start:
+            income_qs = income_qs.filter(date__gte=start)
+        if end:
+            income_qs = income_qs.filter(date__lte=end)
+        for i in income_qs.only('amount', 'location_site', 'date'):
+            if wanted is None or site_key(i.location_site) in wanted:
+                _group(i.location_site)['credit'] += i.amount or _D('0')
+
+    for g in sites.values():
+        g['rows'].sort(key=lambda x: x.date or datetime.date.min)
+        g['balance'] = g['opening'] + g['credit'] - g['debit']
+    ordered = sorted(sites.values(), key=lambda g: g['site'].lower())
+    totals = {
+        field: sum((float(g[field]) for g in ordered), 0.0)
+        for field in ('opening', 'credit', 'debit', 'balance')
+    }
+    return filters, ordered, totals
+
+
 @login_required
 def export_expenses_pdf(request):
     from django.http import HttpResponse
@@ -1574,24 +1683,7 @@ def _render_expenses_pdf(request):
     from io import BytesIO
     from decimal import Decimal as _D
 
-    admin_id = get_admin_id(request.user)
-    qs, filters, _has, _ed, _mo, _td = _apply_expense_filters(request, admin_id)
-    try:
-        rows = list(qs.order_by('location_site', 'date'))
-    except Exception:
-        rows = list(qs.defer('expense_category').order_by('location_site', 'date'))
-        for _t in rows:
-            _t.__dict__.setdefault('expense_category', '')
-
-    sites_grouped = _group_expenses_by_site(rows, request.user)
-
-    try:
-        from income.models import Income as _Income
-        total_income = _Income.objects.filter(admin_id=admin_id).aggregate(t=Sum('amount'))['t'] or 0
-    except Exception:
-        total_income = 0
-    total_expense = sum((float(t.amount or 0) for t in rows), 0.0)
-    net_balance = float(total_income) - total_expense
+    filters, sites_grouped, totals = _export_data(request)
 
     buf = BytesIO()
     doc = SimpleDocTemplate(
@@ -1615,32 +1707,36 @@ def _render_expenses_pdf(request):
     story.append(Spacer(1, 6))
 
     header_cells = ['Date', 'Credit', 'From', 'To'] + \
-        [EXPORT_CATEGORY_LABELS[c] for c in EXPORT_CATEGORIES] + ['Remarks']
+        [EXPORT_CATEGORY_LABELS[c] for c in EXPORT_CATEGORIES] + ['Salary', 'Remarks']
 
     for g in sites_grouped:
         story.append(Spacer(1, 6))
         story.append(Paragraph(
             f"<b>{_esc(g['site'])}</b> &nbsp;·&nbsp; "
+            f"Opening ₹{float(g['opening']):,.2f} &nbsp;·&nbsp; "
             f"Credit ₹{float(g['credit']):,.2f} &nbsp;·&nbsp; "
             f"Debit ₹{float(g['debit']):,.2f} &nbsp;·&nbsp; "
             f"Balance ₹{float(g['balance']):,.2f}",
             label,
         ))
         data = [header_cells]
-        for t in g['transactions']:
+        for t in g['rows']:
+            is_salary = getattr(t, 'salary_line', False)
             cats = _row_category_amounts(t)
             data.append([
                 t.date.strftime('%d %b %Y') if t.date else '',
                 f"{float(g['credit']):,.2f}" if g['credit'] else '',
                 (t.payment_by or '')[:24],
                 (t.vendor or '')[:24],
-                *(f"{cats[c]:,.2f}" if cats[c] else '' for c in EXPORT_CATEGORIES),
+                *(f"{cats[c]:,.2f}" if cats[c] and not is_salary else ''
+                  for c in EXPORT_CATEGORIES),
+                f"{float(t.amount):,.2f}" if is_salary else '',
                 (t.description or '')[:60],
             ])
         tbl = Table(data, repeatRows=1, colWidths=[
             22 * mm, 20 * mm, 26 * mm, 26 * mm,
             18 * mm, 18 * mm, 18 * mm, 18 * mm, 18 * mm, 22 * mm,
-            50 * mm,
+            20 * mm, 48 * mm,
         ])
         tbl.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f1f5f9')),
@@ -1649,15 +1745,16 @@ def _render_expenses_pdf(request):
             ('FONTSIZE',   (0, 0), (-1, -1), 8),
             ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#cbd5e1')),
             ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
-            ('ALIGN',      (4, 1), (9, -1), 'RIGHT'),
+            ('ALIGN',      (4, 1), (10, -1), 'RIGHT'),
             ('ALIGN',      (1, 1), (1, -1), 'RIGHT'),
         ]))
         story.append(tbl)
 
     story.append(Spacer(1, 10))
     story.append(Paragraph(
-        f"<b>Grand Total</b> &nbsp;·&nbsp; Income ₹{float(total_income):,.2f} &nbsp;·&nbsp; "
-        f"Expense ₹{total_expense:,.2f} &nbsp;·&nbsp; Net ₹{net_balance:,.2f}",
+        f"<b>Grand Total</b> &nbsp;·&nbsp; Opening ₹{totals['opening']:,.2f} &nbsp;·&nbsp; "
+        f"Income ₹{totals['credit']:,.2f} &nbsp;·&nbsp; "
+        f"Expense ₹{totals['debit']:,.2f} &nbsp;·&nbsp; Balance ₹{totals['balance']:,.2f}",
         label,
     ))
     if not sites_grouped:
@@ -1678,21 +1775,7 @@ def export_expenses_excel(request):
     from django.http import HttpResponse
     from io import BytesIO
 
-    admin_id = get_admin_id(request.user)
-    qs, filters, _has, _ed, _mo, _td = _apply_expense_filters(request, admin_id)
-    try:
-        rows = list(qs.order_by('location_site', 'date'))
-    except Exception:
-        rows = list(qs.defer('expense_category').order_by('location_site', 'date'))
-        for _t in rows:
-            _t.__dict__.setdefault('expense_category', '')
-
-    try:
-        from income.models import Income as _Income
-        total_income = float(_Income.objects.filter(admin_id=admin_id).aggregate(t=Sum('amount'))['t'] or 0)
-    except Exception:
-        total_income = 0.0
-    total_expense = sum((float(t.amount or 0) for t in rows), 0.0)
+    filters, sites_grouped, totals = _export_data(request)
 
     wb = Workbook()
     ws = wb.active
@@ -1700,12 +1783,12 @@ def export_expenses_excel(request):
 
     ts = timezone.localtime().strftime('%d %b %Y, %H:%M IST')
     ws.cell(row=1, column=1, value=f'SPIM Suite — Expense Report  (Generated {ts})').font = Font(bold=True, size=13)
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=12)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=13)
     ws.cell(row=2, column=1, value=f'Filters: {_filter_summary(filters)}').font = Font(italic=True, color='64748B')
-    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=12)
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=13)
 
     headers = ['Site', 'Date', 'Credit', 'From', 'To'] + \
-        [EXPORT_CATEGORY_LABELS[c] for c in EXPORT_CATEGORIES] + ['Remarks']
+        [EXPORT_CATEGORY_LABELS[c] for c in EXPORT_CATEGORIES] + ['Salary', 'Remarks']
     header_fill = PatternFill('solid', fgColor='F1F5F9')
     for i, h in enumerate(headers, start=1):
         c = ws.cell(row=4, column=i, value=h)
@@ -1714,26 +1797,27 @@ def export_expenses_excel(request):
         c.alignment = Alignment(horizontal='center', vertical='center')
 
     r = 5
-    rows_by_site = {}
-    for t in rows:
-        rows_by_site.setdefault((t.location_site or '(No Site)'), []).append(t)
-    for site in sorted(rows_by_site.keys(), key=lambda s: s.lower()):
-        for t in sorted(rows_by_site[site], key=lambda x: (x.date or datetime.date.min)):
+    for g in sites_grouped:
+        for t in g['rows']:
+            is_salary = getattr(t, 'salary_line', False)
             cats = _row_category_amounts(t)
-            ws.cell(row=r, column=1,  value=site)
+            ws.cell(row=r, column=1,  value=g['site'])
             ws.cell(row=r, column=2,  value=t.date.strftime('%Y-%m-%d') if t.date else '')
             ws.cell(row=r, column=3,  value='')
             ws.cell(row=r, column=4,  value=t.payment_by or '')
             ws.cell(row=r, column=5,  value=t.vendor or '')
             for i, k in enumerate(EXPORT_CATEGORIES):
-                cell = ws.cell(row=r, column=6 + i, value=(cats[k] or None))
-                if cats[k]:
+                value = None if is_salary else (cats[k] or None)
+                cell = ws.cell(row=r, column=6 + i, value=value)
+                if value:
                     cell.number_format = '#,##0.00'
-            ws.cell(row=r, column=12, value=t.description or '')
+            if is_salary:
+                ws.cell(row=r, column=12, value=float(t.amount)).number_format = '#,##0.00'
+            ws.cell(row=r, column=13, value=t.description or '')
             r += 1
 
     ws.freeze_panes = 'A5'
-    for i in range(1, 13):
+    for i in range(1, 14):
         col = get_column_letter(i)
         max_len = 10
         for row_cells in ws[col]:
@@ -1744,12 +1828,14 @@ def export_expenses_excel(request):
         ws.column_dimensions[col].width = max_len
 
     summary_row = r + 1
-    ws.cell(row=summary_row,     column=1, value='Total Income').font  = Font(bold=True)
-    ws.cell(row=summary_row,     column=2, value=total_income).number_format = '#,##0.00'
-    ws.cell(row=summary_row + 1, column=1, value='Total Expense').font = Font(bold=True)
-    ws.cell(row=summary_row + 1, column=2, value=total_expense).number_format = '#,##0.00'
-    ws.cell(row=summary_row + 2, column=1, value='Net Balance').font   = Font(bold=True)
-    ws.cell(row=summary_row + 2, column=2, value=total_income - total_expense).number_format = '#,##0.00'
+    for offset, (caption, field) in enumerate((
+            ('Opening (carried forward)', 'opening'),
+            ('Total Income', 'credit'),
+            ('Total Expense', 'debit'),
+            ('Balance', 'balance'))):
+        ws.cell(row=summary_row + offset, column=1, value=caption).font = Font(bold=True)
+        ws.cell(row=summary_row + offset, column=2,
+                value=totals[field]).number_format = '#,##0.00'
 
     buf = BytesIO()
     wb.save(buf)

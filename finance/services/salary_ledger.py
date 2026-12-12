@@ -58,6 +58,37 @@ def _attendance_figure(employee, month_date):
     return compute_net_pay_for_record(earned, record)
 
 
+def salary_lines(admin_id, start=None, end=None, per_cycle=True):
+    """The counted-once salary dated within start..end (None = open-ended),
+    for exports, reports and the mobile API.
+
+    [{'site', 'date', 'cycle', 'amount'}], one line per (site, cycle), or per
+    (site, date) with per_cycle=False.
+    """
+    from accounts.cycle_utils import get_salary_cycle
+    from accounts.date_utils import today_ist
+    from finance.services.site_cards import site_key
+
+    key = get_salary_cycle(end or today_ist())['month_key']
+    one_cycle = bool(start and end and get_salary_cycle(start)['month_key'] == key)
+
+    lines = {}
+    cycles = salary_by_cycle(admin_id, key, include_history=not one_cycle)
+    for ck, by_site in cycles.items():
+        for site, rows in by_site.items():
+            for r in rows:
+                d = r['date']
+                if not d or (start and d < start) or (end and d > end):
+                    continue
+                line = lines.setdefault(
+                    (site_key(site), ck if per_cycle else d),
+                    {'site': site, 'date': d, 'cycle': ck, 'amount': Decimal('0')})
+                line['date'] = max(line['date'], d)
+                line['amount'] += r['amount'] or Decimal('0')
+    return sorted((l for l in lines.values() if l['amount']),
+                  key=lambda l: (l['site'].lower(), l['date']))
+
+
 def salary_by_cycle(admin_id, cycle_key, include_history=True):
     """{cycle_key: {site: [{'date', 'amount'}]}} with each salary counted once.
 

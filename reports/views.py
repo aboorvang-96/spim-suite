@@ -5,6 +5,7 @@ from django.http import HttpResponse
 from django.db.models import Sum
 from django.utils import timezone
 from finance.models import Transaction, Category
+from finance.services.salary_ledger import exclude_salary_rows, salary_lines
 from income.models import Income
 from branches.models import Branch
 from accounts.views import get_admin_id
@@ -85,11 +86,40 @@ def _sum_range(qs, start, end):
     return float(qs.filter(date__range=[start, end]).aggregate(s=Sum('amount'))['s'] or 0)
 
 
+class _Expenses:
+    """The expense side of a report: stored rows plus the counted-once salary
+    as (date, amount) pairs."""
+
+    def __init__(self, qs, salary):
+        self.qs, self.salary = qs, salary
+
+    def total(self, start, end):
+        return _sum_range(self.qs, start, end) + sum(
+            amount for d, amount in self.salary if start <= d <= end)
+
+    def count(self, start, end):
+        return self.qs.filter(date__range=[start, end]).count()
+
+
+def _expenses(user, txn_qs, filtered):
+    """Admins see the Expense Manager's figures: salary rows replaced by the
+    shared count-once salary. A filtered report leaves salary out, as it has
+    no branch, category or single amount. Non-admins see their own rows."""
+    if not user.is_admin:
+        return _Expenses(txn_qs, [])
+    salary = []
+    if not filtered:
+        salary = [(l['date'], float(l['amount'])) for l in
+                  salary_lines(get_admin_id(user), per_cycle=False)]
+    return _Expenses(exclude_salary_rows(txn_qs), salary)
+
+
 def _period(txn_qs, inc_qs, start, end):
+    """`txn_qs` is an _Expenses."""
     income  = _sum_range(inc_qs, start, end)
-    expense = _sum_range(txn_qs, start, end)
+    expense = txn_qs.total(start, end)
     t_count = (
-        txn_qs.filter(date__range=[start, end]).count() +
+        txn_qs.count(start, end) +
         inc_qs.filter(date__range=[start, end]).count()
     )
     net   = income - expense
@@ -403,6 +433,10 @@ def reports_index(request):
 
     txn_qs, inc_qs = _base_qs(user)
     txn_qs, inc_qs = _apply_filters(txn_qs, inc_qs, branch_id, cat_param, min_amt, max_amt)
+    # An income-category filter ('i_…') narrows income only.
+    txn_qs = _expenses(user, txn_qs, bool(
+        branch_id or min_amt or max_amt
+        or (cat_param and not cat_param.startswith('i_'))))
 
     b = _period_boundaries(today)
 
@@ -538,6 +572,10 @@ def reports_download(request):
         request.GET.get('min_amount', ''),
         request.GET.get('max_amount', ''),
     )
+    cat_param = request.GET.get('category', '')
+    txn_qs = _expenses(user, txn_qs, bool(
+        any(request.GET.get(k) for k in ('branch', 'min_amount', 'max_amount'))
+        or (cat_param and not cat_param.startswith('i_'))))
 
     rows, period_label = _get_download_rows(
         txn_qs, inc_qs, period, today,

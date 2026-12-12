@@ -1714,6 +1714,16 @@ def api_dashboard(request):
     today = date.today()
     total_income  = Income.objects.filter(user=user).aggregate(total=Sum('amount'))['total'] or 0
     total_expense = Transaction.objects.filter(user=user, type='expense').aggregate(total=Sum('amount'))['total'] or 0
+    if user.is_admin:
+        # Same figures as the web Dashboard.
+        from accounts.cycle_utils import get_salary_cycle
+        from accounts.date_utils import today_ist
+        from accounts.views import get_admin_id
+        from finance.services.site_cards import build_site_ledger
+        cycle = get_salary_cycle(today_ist())
+        all_time = build_site_ledger(
+            get_admin_id(user), cycle['start'], cycle['end'])['all_time']
+        total_income, total_expense = all_time['credit'], all_time['debit']
     return JsonResponse({
         'success': True,
         'total_income':  str(total_income),
@@ -2288,13 +2298,16 @@ def _hr_expense_filtered_queryset(hr_admin_id, get_params):
     queryset (Transaction.Meta.ordering already sorts -date, -created_at).
     """
     from finance.models import Transaction
+    from finance.services.salary_ledger import exclude_salary_rows
     from django.db.models import Q
 
-    qs = Transaction.objects.filter(
+    # Stored salary rows are left out, as on the web Expense Manager: salary
+    # is counted once by the salary ledger.
+    qs = exclude_salary_rows(Transaction.objects.filter(
         admin_id=hr_admin_id, type='expense',
-    ).select_related('category', 'branch')
+    )).select_related('category', 'branch')
 
-    search    = (get_params.get('search')    or '').strip()
+    search   = (get_params.get('search')    or '').strip()
     category  = (get_params.get('category')  or '').strip()
     date_from = (get_params.get('date_from') or '').strip()
     date_to   = (get_params.get('date_to')   or '').strip()
@@ -3351,6 +3364,21 @@ def mobile_hr_expense_report(request):
     # Serialize + total via the same dict the list uses — no field access
     # duplication.
     rows = [_hr_expense_payload_dict(t) for t in qs]
+    # Salary has no description or category to filter on, so a searched or
+    # category-filtered report leaves it out.
+    if not (filter_params['search'] or filter_params['category']):
+        from finance.services.salary_ledger import salary_lines
+        rows += [{
+            'date_display': line['date'].strftime('%d %b, %Y'),
+            'category':     'Salary',
+            'expense_type': '',
+            'location':     line['site'],
+            'payment_by':   '',
+            'payment_to':   '',
+            'payment_mode': '',
+            'description':  f"Salary, cycle ending {line['cycle']}",
+            'amount':       str(line['amount']),
+        } for line in salary_lines(hr_admin_id, date_from, date_to)]
     total_amount = 0.0
     for r in rows:
         try:
