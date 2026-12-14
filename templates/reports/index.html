@@ -311,7 +311,7 @@
           <span class="rpt-stat-val inc">₹{{ p.income|floatformat:2 }}</span>
         </div>
         <div class="rpt-stat-row">
-          <span class="rpt-stat-label">Expenses</span>
+          <span class="rpt-stat-label">Site Expenses</span>
           <span class="rpt-stat-val exp">₹{{ p.expense|floatformat:2 }}</span>
         </div>
         <div class="rpt-stat-row">
@@ -321,6 +321,10 @@
         <div class="rpt-stat-row">
           <span class="rpt-stat-label">Transactions</span>
           <span class="rpt-stat-val">{{ p.transactions }}</span>
+        </div>
+        <div class="rpt-stat-row">
+          <span class="rpt-stat-label">Salary (reference)</span>
+          <span class="rpt-stat-val">₹{{ p.salary|floatformat:2 }}</span>
         </div>
       </div>
 
@@ -355,9 +359,10 @@
             <tr>
               <th>Period</th>
               <th>Income</th>
-              <th>Expenses</th>
+              <th>Site Expenses</th>
               <th>Net Balance</th>
               <th>Txns</th>
+              <th>Salary (ref.)</th>
             </tr>
           </thead>
           <tbody id="detBody"></tbody>
@@ -402,7 +407,7 @@
         <div class="dsum-val inc">+₹${fmt(p.income)}</div>
       </div>
       <div class="dsum-card">
-        <div class="dsum-label">Expenses</div>
+        <div class="dsum-label">Site Expenses</div>
         <div class="dsum-val exp">-₹${fmt(p.expense)}</div>
       </div>
       <div class="dsum-card">
@@ -412,6 +417,10 @@
       <div class="dsum-card">
         <div class="dsum-label">Transactions</div>
         <div class="dsum-val">${p.transactions}</div>
+      </div>
+      <div class="dsum-card">
+        <div class="dsum-label">Salary (reference)</div>
+        <div class="dsum-val">₹${fmt(p.salary)}</div>
       </div>`;
 
     const tbody = document.getElementById('detBody');
@@ -425,10 +434,11 @@
           <td class="exp">-₹${fmt(r.expense)}</td>
           <td class="${nc2}">${ns2}${fmt(r.net)}</td>
           <td>${r.transactions}</td>
+          <td>₹${fmt(r.salary)}</td>
         </tr>`;
       }).join('');
     } else {
-      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:24px;">No breakdown available.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6"style="text-align:center;color:#94a3b8;padding:24px;">No breakdown available.</td></tr>';
     }
 
     document.getElementById('detOverlay').classList.add('open');

@@ -53,7 +53,7 @@
             <div>
                 <p class="stat-label">Total Balance</p>
                 <div class="stat-value">₹{{ balance|default:"0.00"|floatformat:2 }}</div>
-                <p class="stat-sub">Net (Income − Expenses)</p>
+                <p class="stat-sub">Net (Income − Site expenses)</p>
             </div>
             <div class="stat-icon stat-icon-info">
                 <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="var(--info)" stroke-width="2"><path d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
@@ -73,9 +73,13 @@
 
         <div class="card flex justify-between items-start border-b-danger">
             <div>
-                <p class="stat-label">Total Expenses</p>
+                <p class="stat-label">Site expenses</p>
                 <div class="stat-value">₹{{ total_expense|default:"0.00"|floatformat:2 }}</div>
                 <p class="stat-sub">All Records</p>
+                {% if total_salary is not None %}
+                <p class="stat-label" style="margin-top:8px;">Salary (reference)</p>
+                <p class="font-semibold text-slate-800">₹{{ total_salary|floatformat:2 }}</p>
+                {% endif %}
             </div>
             <div class="stat-icon stat-icon-danger">
                 <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="var(--danger)" stroke-width="2"><path d="M13 17h8m0 0V9m0 8l-8-8-4 4-6-6" /></svg>
@@ -108,8 +112,14 @@
                 </div>
                 <div class="flex items-center gap-2">
                     <span class="chart-legend-dot bg-error"></span>
-                    <span class="text-xs font-semibold">Expense</span>
+                    <span class="text-xs font-semibold">Site expenses</span>
                 </div>
+                {% if total_salary is not None %}
+                <div class="flex items-center gap-2">
+                    <span class="chart-legend-dot" style="background:#f59e0b;"></span>
+                    <span class="text-xs font-semibold">Salary (reference)</span>
+                </div>
+                {% endif %}
             </div>
         </div>
 
@@ -173,8 +183,10 @@
                     labels: raw.map(d => d.month),
                     datasets: [
                         { label: 'Income',  data: raw.map(d => d.income),  backgroundColor: '#10b981', borderRadius: 4, barThickness: 15 },
-                        { label: 'Expense', data: raw.map(d => d.expense), backgroundColor: '#ef4444', borderRadius: 4, barThickness: 15 }
-                    ]
+                        { label: 'Site expenses', data: raw.map(d => d.expense), backgroundColor: '#ef4444', borderRadius: 4, barThickness: 15 }
+                    ].concat(raw.some(d => 'salary' in d) ? [
+                        { label: 'Salary (reference)', data: raw.map(d => d.salary), backgroundColor: '#f59e0b', borderRadius: 4, barThickness: 15 }
+                    ] : [])
                 },
                 options: {
                     responsive: true,

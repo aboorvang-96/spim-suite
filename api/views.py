@@ -1713,7 +1713,11 @@ def api_dashboard(request):
     user  = request.user
     today = date.today()
     total_income  = Income.objects.filter(user=user).aggregate(total=Sum('amount'))['total'] or 0
-    total_expense = Transaction.objects.filter(user=user, type='expense').aggregate(total=Sum('amount'))['total'] or 0
+    # total_expense and balance exclude salary; it is reported on its own.
+    from finance.services.salary_ledger import exclude_salary_rows
+    total_expense = exclude_salary_rows(Transaction.objects.filter(
+        user=user, type='expense')).aggregate(total=Sum('amount'))['total'] or 0
+    total_salary = 0
     if user.is_admin:
         # Same figures as the web Dashboard.
         from accounts.cycle_utils import get_salary_cycle
@@ -1724,11 +1728,13 @@ def api_dashboard(request):
         all_time = build_site_ledger(
             get_admin_id(user), cycle['start'], cycle['end'])['all_time']
         total_income, total_expense = all_time['credit'], all_time['debit']
+        total_salary = all_time['salary']
     return JsonResponse({
         'success': True,
         'total_income':  str(total_income),
         'total_expense': str(total_expense),
         'balance':       str(total_income - total_expense),
+        'total_salary':  str(total_salary),   # reference only
     })
 
 
@@ -3169,7 +3175,12 @@ def mobile_hr_income_report(request):
 # ---------------------------------------------------------------------------
 
 
-def _render_hr_expense_xlsx(rows, total_amount, period_label, filename_base, scope_label):
+_HR_SALARY_TITLE = 'Salary (reference only, not included in Total Amount)'
+_HR_SALARY_HEADERS = ['DATE', 'LOCATION / SITE', 'CYCLE', 'SALARY (Rs)']
+
+
+def _render_hr_expense_xlsx(rows, total_amount, period_label, filename_base, scope_label,
+                            salary_rows):
     """XLSX HttpResponse — same styling recipe as _render_hr_income_xlsx."""
     from io import BytesIO
     from django.http import HttpResponse
@@ -3215,6 +3226,20 @@ def _render_hr_expense_xlsx(rows, total_amount, period_label, filename_base, sco
         'Total Amount', float(total_amount or 0),
     ])
 
+    if salary_rows:
+        ws.append([])
+        ws.append([_HR_SALARY_TITLE])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+        ws.append(_HR_SALARY_HEADERS)
+        for col_idx in range(1, len(_HR_SALARY_HEADERS) + 1):
+            c = ws.cell(row=ws.max_row, column=col_idx)
+            c.font = header_font
+            c.fill = header_fill
+        for s in salary_rows:
+            ws.append(s)
+        ws.append(['Total salary (reference)', '', '', sum(s[3] for s in salary_rows)])
+        ws.cell(row=ws.max_row, column=1).font = Font(bold=True)
+
     widths = [16, 18, 18, 22, 22, 22, 16, 30, 16]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + i)].width = w
@@ -3230,7 +3255,8 @@ def _render_hr_expense_xlsx(rows, total_amount, period_label, filename_base, sco
     return response
 
 
-def _render_hr_expense_pdf(rows, total_amount, period_label, filename_base, scope_label):
+def _render_hr_expense_pdf(rows, total_amount, period_label, filename_base, scope_label,
+                           salary_rows):
     """PDF HttpResponse — same styling recipe as _render_hr_income_pdf."""
     from io import BytesIO
     from django.http import HttpResponse
@@ -3298,6 +3324,26 @@ def _render_hr_expense_pdf(rows, total_amount, period_label, filename_base, scop
         ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
     ]))
     story.append(tbl)
+
+    if salary_rows:
+        data = [_HR_SALARY_HEADERS]
+        data += [[d, site, cycle, '{:,.2f}'.format(amt)]
+                 for d, site, cycle, amt in salary_rows]
+        data.append(['Total salary (reference)', '', '',
+                     '{:,.2f}'.format(sum(s[3] for s in salary_rows))])
+        salary_tbl = Table(data, colWidths=[90, 200, 60, 80], repeatRows=1)
+        salary_tbl.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0),  colors.HexColor('#1E293B')),
+            ('TEXTCOLOR',  (0, 0), (-1, 0),  colors.white),
+            ('FONTNAME',   (0, 0), (-1, 0),  'Helvetica-Bold'),
+            ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
+            ('FONTSIZE',   (0, 0), (-1, -1), 7),
+            ('ALIGN',      (3, 1), (3, -1),  'RIGHT'),
+            ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#CBD5E1')),
+        ]))
+        story += [Spacer(1, 12), Paragraph(_HR_SALARY_TITLE, sub_style),
+                  Spacer(1, 4), salary_tbl]
+
     doc.build(story)
 
     buf.seek(0)
@@ -3364,21 +3410,17 @@ def mobile_hr_expense_report(request):
     # Serialize + total via the same dict the list uses — no field access
     # duplication.
     rows = [_hr_expense_payload_dict(t) for t in qs]
-    # Salary has no description or category to filter on, so a searched or
+    # Salary is a separate reference section, never part of the total. It has
+    # no description or category to filter on, so a searched or
     # category-filtered report leaves it out.
+    salary_rows = []
     if not (filter_params['search'] or filter_params['category']):
         from finance.services.salary_ledger import salary_lines
-        rows += [{
-            'date_display': line['date'].strftime('%d %b, %Y'),
-            'category':     'Salary',
-            'expense_type': '',
-            'location':     line['site'],
-            'payment_by':   '',
-            'payment_to':   '',
-            'payment_mode': '',
-            'description':  f"Salary, cycle ending {line['cycle']}",
-            'amount':       str(line['amount']),
-        } for line in salary_lines(hr_admin_id, date_from, date_to)]
+        salary_rows = [
+            [line['date'].strftime('%d %b, %Y'), line['site'] or '-',
+             line['cycle'], float(line['amount'])]
+            for line in salary_lines(hr_admin_id, date_from, date_to)
+        ]
     total_amount = 0.0
     for r in rows:
         try:
@@ -3400,8 +3442,10 @@ def mobile_hr_expense_report(request):
     filename_base = f"Expense_Report_{scope_slug}_{date_from.isoformat()}_to_{date_to.isoformat()}"
 
     if fmt == 'xlsx':
-        return _render_hr_expense_xlsx(rows, total_amount, period_label, filename_base, scope_label)
-    return _render_hr_expense_pdf(rows, total_amount, period_label, filename_base, scope_label)
+        return _render_hr_expense_xlsx(rows, total_amount, period_label, filename_base, scope_label,
+                                       salary_rows)
+    return _render_hr_expense_pdf(rows, total_amount, period_label, filename_base, scope_label,
+                                  salary_rows)
 
 
 # ---------------------------------------------------------------------------

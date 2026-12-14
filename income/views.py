@@ -10,6 +10,7 @@ import csv
 from accounts.views import is_admin_user, get_admin_id
 from branches.models import LocationSite
 from finance.models import Source, Transaction as FinanceTransaction
+from finance.services.salary_ledger import exclude_salary_rows
 
 
 # Fixed 8-slot accent palette — same colours / ordering as
@@ -62,6 +63,8 @@ def _balance_by_combo(user, is_admin):
     else:
         income_qs  = Income.objects.filter(user=user)
         expense_qs = FinanceTransaction.objects.filter(user=user, type='expense')
+    # Salary is reference-only: it never reduces an income balance.
+    expense_qs = exclude_salary_rows(expense_qs)
 
     combo_map = {}
     for i in income_qs:
@@ -645,7 +648,7 @@ def _group_incomes_by_site(incomes, user, seed_names=None,
     figures for the same 26→25 cycle:
 
       credit = Income rows in the cycle
-      debit  = non-salary expenses in the cycle + attendance salary per site
+      debit  = non-salary (manual) expenses in the cycle; salary is excluded
 
     Σ card debits == the "Total Debits" KPI. This function only groups the
     page's Income rows by site_key() so each card can list its rows; blank

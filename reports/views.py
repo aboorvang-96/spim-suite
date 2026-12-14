@@ -87,26 +87,28 @@ def _sum_range(qs, start, end):
 
 
 class _Expenses:
-    """The expense side of a report: stored rows plus the counted-once salary
-    as (date, amount) pairs."""
+    """The expense side of a report: the stored non-salary rows, and apart
+    from them the counted-once salary as (date, amount) pairs for reference."""
 
     def __init__(self, qs, salary):
         self.qs, self.salary = qs, salary
 
     def total(self, start, end):
-        return _sum_range(self.qs, start, end) + sum(
-            amount for d, amount in self.salary if start <= d <= end)
+        return _sum_range(self.qs, start, end)
+
+    def salary_total(self, start, end):
+        return sum(amount for d, amount in self.salary if start <= d <= end)
 
     def count(self, start, end):
         return self.qs.filter(date__range=[start, end]).count()
 
 
 def _expenses(user, txn_qs, filtered):
-    """Admins see the Expense Manager's figures: salary rows replaced by the
-    shared count-once salary. A filtered report leaves salary out, as it has
+    """Expenses never include salary. Admins also get the shared count-once
+    salary as a reference figure; a filtered report leaves it out, as it has
     no branch, category or single amount. Non-admins see their own rows."""
     if not user.is_admin:
-        return _Expenses(txn_qs, [])
+        return _Expenses(exclude_salary_rows(txn_qs), [])
     salary = []
     if not filtered:
         salary = [(l['date'], float(l['amount'])) for l in
@@ -127,6 +129,7 @@ def _period(txn_qs, inc_qs, start, end):
     pct   = round((income / total * 100) if total else 0, 1)
     return {
         'income': income, 'expense': expense, 'net': net,
+        'salary': txn_qs.salary_total(start, end),
         'transactions': t_count, 'income_pct': pct,
         'start': start.isoformat(), 'end': end.isoformat(),
     }
@@ -242,14 +245,15 @@ def _generate_xlsx(rows, period_label, today):
     ws['A3'].font = Font(size=9, color='94A3B8')
     ws.append([])
 
-    headers = ['Period', 'Income (₹)', 'Expenses (₹)', 'Net Balance (₹)', 'Transactions']
+    headers = ['Period', 'Income (₹)', 'Site Expenses (₹)', 'Net Balance (₹)', 'Transactions',
+               'Salary, reference only (₹)']
     ws.append(headers)
     hdr_row  = ws.max_row
     hdr_fill = PatternFill(start_color='0F172A', end_color='0F172A', fill_type='solid')
     hdr_font = Font(color='FFFFFF', bold=True, size=10)
     thin     = Side(style='thin', color='E2E8F0')
     border   = Border(left=thin, right=thin, top=thin, bottom=thin)
-    for col in range(1, 6):
+    for col in range(1, 7):
         cell = ws.cell(row=hdr_row, column=col)
         cell.fill, cell.font = hdr_fill, hdr_font
         cell.alignment = Alignment(horizontal='center', vertical='center')
@@ -259,17 +263,19 @@ def _generate_xlsx(rows, period_label, today):
     alt_fill = PatternFill(start_color='F8FAFC', end_color='F8FAFC', fill_type='solid')
     num_fmt  = '#,##0.00'
     for ri, r in enumerate(rows):
-        ws.append([r['label'], round(r['income'],2), round(r['expense'],2), round(r['net'],2), r['transactions']])
+        ws.append([r['label'], round(r['income'],2), round(r['expense'],2), round(r['net'],2), r['transactions'],
+                   round(r['salary'],2)])
         rn = ws.max_row
         fill = alt_fill if ri % 2 == 1 else None
-        for col in range(1, 6):
+        for col in range(1, 7):
             cell = ws.cell(row=rn, column=col)
             cell.border = border
             if fill:
                 cell.fill = fill
         ws.cell(row=rn, column=1).alignment = Alignment(horizontal='left')
-        for col in range(2, 6):
+        for col in range(2, 7):
             ws.cell(row=rn, column=col).alignment = Alignment(horizontal='right')
+        ws.cell(row=rn, column=6).number_format = num_fmt
         ws.cell(row=rn, column=2).font        = Font(color='059669', bold=True)
         ws.cell(row=rn, column=2).number_format = num_fmt
         ws.cell(row=rn, column=3).font        = Font(color='DC2626', bold=True)
@@ -283,10 +289,11 @@ def _generate_xlsx(rows, period_label, today):
         te = sum(r['expense'] for r in rows)
         tn = sum(r['net'] for r in rows)
         tt = sum(r['transactions'] for r in rows)
-        ws.append(['TOTAL', round(ti,2), round(te,2), round(tn,2), tt])
+        ts = sum(r['salary'] for r in rows)
+        ws.append(['TOTAL', round(ti,2), round(te,2), round(tn,2), tt, round(ts,2)])
         tr = ws.max_row
         tf = PatternFill(start_color='F1F5F9', end_color='F1F5F9', fill_type='solid')
-        for col in range(1, 6):
+        for col in range(1, 7):
             cell = ws.cell(row=tr, column=col)
             cell.fill, cell.font, cell.border = tf, Font(bold=True), border
             cell.alignment = Alignment(horizontal='right' if col > 1 else 'left')
@@ -297,8 +304,9 @@ def _generate_xlsx(rows, period_label, today):
         nc = '059669' if tn >= 0 else 'DC2626'
         ws.cell(row=tr, column=4).font = Font(color=nc, bold=True)
         ws.cell(row=tr, column=4).number_format = num_fmt
+        ws.cell(row=tr, column=6).number_format = num_fmt
 
-    for i, w in enumerate([26, 16, 16, 18, 14], 1):
+    for i, w in enumerate([26, 16, 18, 18, 14, 28], 1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
     buf = BytesIO()
@@ -332,20 +340,22 @@ def _generate_pdf(rows, period_label, today):
     if not rows:
         story.append(Paragraph('No data available for this period.', getSampleStyleSheet()['Normal']))
     else:
-        header = ['Period', 'Income (₹)', 'Expenses (₹)', 'Net Balance (₹)', 'Txns']
+        header = ['Period', 'Income (₹)', 'Site Expenses (₹)', 'Net Balance (₹)', 'Txns', 'Salary (ref.)']
         data = [header]
         for r in rows:
             net_str = f"₹{r['net']:.2f}" if r['net'] >= 0 else f"-₹{abs(r['net']):.2f}"
-            data.append([r['label'], f"₹{r['income']:.2f}", f"₹{r['expense']:.2f}", net_str, str(r['transactions'])])
+            data.append([r['label'], f"₹{r['income']:.2f}", f"₹{r['expense']:.2f}", net_str, str(r['transactions']),
+                         f"₹{r['salary']:.2f}"])
 
         ti = sum(r['income'] for r in rows)
         te = sum(r['expense'] for r in rows)
         tn = sum(r['net'] for r in rows)
         tt = sum(r['transactions'] for r in rows)
         data.append(['TOTAL', f"₹{ti:.2f}", f"₹{te:.2f}",
-                     f"₹{tn:.2f}" if tn >= 0 else f"-₹{abs(tn):.2f}", str(tt)])
+                     f"₹{tn:.2f}" if tn >= 0 else f"-₹{abs(tn):.2f}", str(tt),
+                     f"₹{sum(r['salary'] for r in rows):.2f}"])
 
-        t = Table(data, colWidths=[6*cm, 4.5*cm, 4.5*cm, 5*cm, 2.5*cm], repeatRows=1)
+        t = Table(data, colWidths=[6*cm, 4.5*cm, 4.5*cm, 5*cm, 2.5*cm, 4*cm], repeatRows=1)
         t.setStyle(TableStyle([
             ('BACKGROUND',  (0,0), (-1,0),  colors.HexColor('#0f172a')),
             ('TEXTCOLOR',   (0,0), (-1,0),  colors.white),

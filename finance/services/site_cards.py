@@ -286,12 +286,20 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
 
     Per site and 26→25 cycle:
       credit = every Income row dated in the cycle
-      debit  = every non-salary expense Transaction in the cycle
-               + salary per working site, each salary counted once
-                 (finance.services.salary_ledger)
+      debit  = every non-salary (manually entered) expense Transaction in
+               the cycle
       opening = closing balance of the previous cycle (surplus, and
                 overspend while CARRY_NEGATIVE is True)
       balance = opening + credit - debit
+
+    Salary is reference-only. It is never part of a site's debit, balance or
+    carry-forward. It is returned on its own, each salary counted once
+    (finance.services.salary_ledger):
+      salary_by_site   — the active cycle's salary per site, for the panel
+      salary_by_cycle  — {cycle_key: total}
+      totals['salary'] / all_time['salary']
+      salary_keys      — sites with salary up to the active cycle; they keep
+                         their card (and panel entry), with no salary in it
 
     All site maps are keyed by site_key().
     """
@@ -306,7 +314,8 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
     zero = D('0')
     credit = defaultdict(lambda: defaultdict(lambda: zero))
     manual = defaultdict(lambda: defaultdict(lambda: zero))
-    salary = defaultdict(lambda: defaultdict(lambda: zero))
+    salary_totals = defaultdict(lambda: zero)   # reference only, per cycle
+    salary_keys = set()
     display, latest = {}, {}
     _ck_cache = {}
 
@@ -353,7 +362,9 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
                 amt = sum((r['amount'] or zero) for r in rows)
                 if amt:
                     k = site_key(raw)
-                    salary[k][ck] += amt
+                    salary_totals[ck] += amt
+                    if k and ck <= active_key:
+                        salary_keys.add(k)
                     _seen(k, raw, max((r['date'] for r in rows if r.get('date')), default=None))
     except Exception:
         import logging
@@ -362,28 +373,26 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
 
     by_cycle = {}
     active = {'credit': {}, 'debit': {}, 'opening': {}}
-    totals = dict.fromkeys(('credit', 'non_salary', 'salary', 'debit', 'opening'), zero)
+    totals = dict.fromkeys(('credit', 'debit', 'opening'), zero)
+    totals['salary'] = salary_totals.get(active_key, zero)
     all_time = dict.fromkeys(('credit', 'debit'), zero)
+    all_time['salary'] = sum(salary_totals.values(), zero)
 
-    for k in set(credit) | set(manual) | set(salary):
-        used = set(credit.get(k, {})) | set(manual.get(k, {})) | set(salary.get(k, {}))
+    for k in set(credit) | set(manual):
+        used = set(credit.get(k, {})) | set(manual.get(k, {}))
         ck = min(used | {active_key})
         last = max(used | {active_key, current_key})
         running, rows = zero, {}
         while ck <= last:
             c = credit.get(k, {}).get(ck, zero)
             m = manual.get(k, {}).get(ck, zero)
-            sal = salary.get(k, {}).get(ck, zero)
-            rows[ck] = {'opening': running, 'credit': c, 'debit': m + sal,
-                        'balance': running + c - m - sal}
+            rows[ck] = {'opening': running, 'credit': c, 'debit': m,
+                        'balance': running + c - m}
             running = rows[ck]['balance']
             if not CARRY_NEGATIVE:
                 running = max(running, zero)
             all_time['credit'] += c
-            all_time['debit'] += m + sal
-            if ck == active_key:
-                totals['non_salary'] += m
-                totals['salary'] += sal
+            all_time['debit'] += m
             ck = _next_cycle_key(ck)
         by_cycle[k] = rows
         for field in ('credit', 'debit', 'opening'):
@@ -397,6 +406,8 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
         'by_cycle': by_cycle, 'active_key': active_key,
         'totals': totals, 'all_time': all_time,
         'salary_by_site': salary_by_site,
+        'salary_by_cycle': dict(salary_totals),
+        'salary_keys': salary_keys,
     }
 
 
@@ -412,7 +423,8 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
 
     * Card set = seed sites ∪ every site with a non-zero Opening, Credit or
       Debit in the cycle. A non-zero site is never dropped, so Σ card figures
-      always equals the KPI totals.
+      always equals the KPI totals. Sites with salary also get a card, so the
+      Salary Expenses panel lists them; the card itself carries no salary.
     * Blank / "(No Site)" rows form exactly one "(No Site)" card
       (key ''), shown when it has money or rows, or when show_no_site.
     * `row_groups` — the page's own grouped row dicts (each with a
@@ -437,7 +449,7 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
     # Card set depends ONLY on (seed, cycle figures) — never on which rows a
     # page happened to load — so /income/ and /expenses/ always render the
     # identical card set for the same cycle.
-    keys = set(seed_disp) | set(extra_keys)
+    keys = set(seed_disp) | set(extra_keys) | set(ledger['salary_keys'])
     for field in ('opening', 'credit', 'debit'):
         keys |= {k for k, v in ledger[field].items() if v}
     if show_no_site:
