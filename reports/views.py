@@ -153,15 +153,19 @@ def _cycle_rows(txn_qs, inc_qs, year):
     return rows
 
 
-def _monthly_rows(txn_qs, inc_qs, year):
-    """Calendar months, used by the custom date range only."""
-    rows = []
-    for m in range(1, 13):
-        ms = date(year, m, 1)
+def _custom_month_rows(txn_qs, inc_qs, start, end):
+    """Calendar months of a custom range, each cut to the chosen dates, so
+    the rows add up to the range total."""
+    rows, ms = [], start.replace(day=1)
+    while ms <= end:
         me = (ms + relativedelta(months=1)) - timedelta(days=1)
-        d  = _period(txn_qs, inc_qs, ms, me)
-        d['label'] = month_abbr[m] + f' {year}'
+        first, last = max(ms, start), min(me, end)
+        d = _period(txn_qs, inc_qs, first, last)
+        d['label'] = month_abbr[ms.month] + f' {ms.year}'
+        if (first, last) != (ms, me):
+            d['label'] += f' ({first.day}–{last.day})'
         rows.append(d)
+        ms = me + timedelta(days=1)
     return rows
 
 
@@ -435,7 +439,7 @@ def _get_download_rows(txn_qs, inc_qs, period, today, date_from='', date_to=''):
             if cs <= ce:
                 delta = (ce - cs).days
                 rows = (_daily_rows(txn_qs, inc_qs, cs, ce) if delta <= 31
-                        else _monthly_rows(txn_qs, inc_qs, cs.year))
+                        else _custom_month_rows(txn_qs, inc_qs, cs, ce))
                 return (rows, f"Custom Report {cs.strftime('%b %d')} – {ce.strftime('%b %d, %Y')}")
         except ValueError:
             pass
@@ -552,7 +556,7 @@ def reports_index(request):
             if cs <= ce:
                 delta  = (ce - cs).days
                 detail = (_daily_rows(txn_qs, inc_qs, cs, ce) if delta <= 31
-                          else _monthly_rows(txn_qs, inc_qs, cs.year))
+                          else _custom_month_rows(txn_qs, inc_qs, cs, ce))
                 display_periods.append({
                     'key':      'custom',
                     'label':    'Custom Report',
