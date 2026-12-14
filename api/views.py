@@ -879,6 +879,19 @@ def mobile_worklogs(request):
             },
         })
 
+    # GET
+    qs   = WorkLog.objects.select_related('location').filter(employees=emp).order_by('-date')[:200]
+    logs = [{
+        'id':           w.id,
+        'date':         str(w.date),
+        'location':     w.location.name if w.location_id else '',
+        'site':         w.site,
+        'work_details': w.work_details,
+        'remarks':      w.remarks,
+        'tmp':          w.tmp,
+    } for w in qs]
+    return JsonResponse({'success': True, 'worklogs': logs})
+
 
 def _mobile_upsert_site_registry(admin_id, site_str):
     """
@@ -907,19 +920,6 @@ def _mobile_upsert_site_registry(admin_id, site_str):
             )
     except Exception:
         return
-
-    # GET
-    qs   = WorkLog.objects.select_related('location').filter(employees=emp).order_by('-date')[:200]
-    logs = [{
-        'id':           w.id,
-        'date':         str(w.date),
-        'location':     w.location.name if w.location_id else '',
-        'site':         w.site,
-        'work_details': w.work_details,
-        'remarks':      w.remarks,
-        'tmp':          w.tmp,
-    } for w in qs]
-    return JsonResponse({'success': True, 'worklogs': logs})
 
 
 @require_app_version
