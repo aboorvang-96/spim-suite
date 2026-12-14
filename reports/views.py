@@ -9,6 +9,8 @@ from finance.services.salary_ledger import exclude_salary_rows, salary_lines
 from income.models import Income
 from branches.models import Branch
 from accounts.views import get_admin_id
+from accounts.cycle_utils import get_cycle_ending_in_month, get_salary_cycle
+from finance.views import _cycle_period_label
 from datetime import date, timedelta, datetime as dt
 from dateutil.relativedelta import relativedelta
 from calendar import month_abbr
@@ -135,7 +137,24 @@ def _period(txn_qs, inc_qs, start, end):
     }
 
 
+def _cycle_of(year, month):
+    """The 26→25 salary cycle ending in that month."""
+    return get_cycle_ending_in_month(date(year, month, 1))
+
+
+def _cycle_rows(txn_qs, inc_qs, year):
+    """One row per salary cycle ending in `year`, for the monthly grouping."""
+    rows = []
+    for m in range(1, 13):
+        c = _cycle_of(year, m)
+        d = _period(txn_qs, inc_qs, c['start'], c['end'])
+        d['label'] = _cycle_period_label(c['start'], c['end'])
+        rows.append(d)
+    return rows
+
+
 def _monthly_rows(txn_qs, inc_qs, year):
+    """Calendar months, used by the custom date range only."""
     rows = []
     for m in range(1, 13):
         ms = date(year, m, 1)
@@ -161,7 +180,7 @@ def _weekly_rows_for_month(txn_qs, inc_qs, month_start, month_end):
     while ws <= month_end:
         we = min(ws + timedelta(days=6), month_end)
         d  = _period(txn_qs, inc_qs, ws, we)
-        d['label'] = f"Week {wn} ({ws.strftime('%b %d')}–{we.strftime('%d')})"
+        d['label'] = f"Week {wn} ({ws.strftime('%b %d')}–{we.strftime('%b %d')})"
         rows.append(d)
         ws  = we + timedelta(days=1)
         wn += 1
@@ -171,24 +190,26 @@ def _weekly_rows_for_month(txn_qs, inc_qs, month_start, month_end):
 # ─── period boundaries ────────────────────────────────────────────────────────
 
 def _period_boundaries(today):
+    """The week is a calendar week. Month, quarter, half and year are built
+    from 26→25 salary cycles: a cycle belongs to the month it ends in."""
     week_start  = today - timedelta(days=today.weekday())
     week_end    = week_start + timedelta(days=6)
-    month_start = today.replace(day=1)
-    month_end   = (month_start + relativedelta(months=1)) - timedelta(days=1)
-    q_num       = (today.month - 1) // 3
-    q_mo        = q_num * 3 + 1
-    q_start     = date(today.year, q_mo, 1)
-    q_end       = (q_start + relativedelta(months=3)) - timedelta(days=1)
-    h_start     = date(today.year, 1, 1)  if today.month <= 6 else date(today.year, 7, 1)
-    h_end       = date(today.year, 6, 30) if today.month <= 6 else date(today.year, 12, 31)
-    year_start  = date(today.year, 1, 1)
-    year_end    = date(today.year, 12, 31)
+    cycle       = get_salary_cycle()   # today in IST, as on the other pages
+    year, month = cycle['end'].year, cycle['end'].month
+    q_num       = (month - 1) // 3
+    h_num       = (month - 1) // 6
     return {
         'week_start': week_start, 'week_end': week_end,
-        'month_start': month_start, 'month_end': month_end,
-        'q_num': q_num, 'q_start': q_start, 'q_end': q_end,
-        'h_start': h_start, 'h_end': h_end,
-        'year_start': year_start, 'year_end': year_end,
+        'month_start': cycle['start'], 'month_end': cycle['end'],
+        'q_num': q_num,
+        'q_start': _cycle_of(year, q_num * 3 + 1)['start'],
+        'q_end':   _cycle_of(year, q_num * 3 + 3)['end'],
+        'h_num': h_num,
+        'h_start': _cycle_of(year, h_num * 6 + 1)['start'],
+        'h_end':   _cycle_of(year, h_num * 6 + 6)['end'],
+        'year': year,
+        'year_start': _cycle_of(year, 1)['start'],
+        'year_end':   _cycle_of(year, 12)['end'],
     }
 
 
@@ -395,18 +416,17 @@ def _get_download_rows(txn_qs, inc_qs, period, today, date_from='', date_to=''):
                 'Weekly Report – This Week')
 
     if period == 'quarterly':
-        all_m = _monthly_rows(txn_qs, inc_qs, today.year)
+        all_m = _cycle_rows(txn_qs, inc_qs, b['year'])
         q = b['q_num']
-        return (all_m[q*3:(q+1)*3], f"Q{q+1} {today.year} Quarterly Report")
+        return (all_m[q*3:(q+1)*3], f"Q{q+1} {b['year']} Quarterly Report")
 
     if period == 'half_yearly':
-        all_m = _monthly_rows(txn_qs, inc_qs, today.year)
-        half  = all_m[:6] if today.month <= 6 else all_m[6:]
-        label = f"{'H1' if today.month <= 6 else 'H2'} {today.year} Half-Yearly Report"
-        return (half, label)
+        all_m = _cycle_rows(txn_qs, inc_qs, b['year'])
+        h = b['h_num']
+        return (all_m[h*6:(h+1)*6], f"H{h+1} {b['year']} Half-Yearly Report")
 
     if period == 'annual':
-        return (_monthly_rows(txn_qs, inc_qs, today.year), f"Annual Report – {today.year}")
+        return (_cycle_rows(txn_qs, inc_qs, b['year']), f"Annual Report – {b['year']}")
 
     if period == 'custom' and date_from and date_to:
         try:
@@ -422,7 +442,7 @@ def _get_download_rows(txn_qs, inc_qs, period, today, date_from='', date_to=''):
 
     # Default: monthly
     rows = _weekly_rows_for_month(txn_qs, inc_qs, b['month_start'], b['month_end'])
-    return (rows, f"Monthly Report – {today.strftime('%B %Y')}")
+    return (rows, f"Monthly Report – {_cycle_period_label(b['month_start'], b['month_end'])}")
 
 
 # ─── views ───────────────────────────────────────────────────────────────────
@@ -472,7 +492,7 @@ def reports_index(request):
     _monthly_cache = {}
     def _get_monthly():
         if 'rows' not in _monthly_cache:
-            _monthly_cache['rows'] = _monthly_rows(txn_qs, inc_qs, today.year)
+            _monthly_cache['rows'] = _cycle_rows(txn_qs, inc_qs, b['year'])
         return _monthly_cache['rows']
 
     # Build a card only when its key is in show_keys.
@@ -495,28 +515,28 @@ def reports_index(request):
         'monthly': lambda: {
             'key':      'monthly',
             'label':    'Monthly Report',
-            'sublabel': today.strftime('%b %Y'),
+            'sublabel': _cycle_period_label(b['month_start'], b['month_end']),
             'detail':   _weekly_rows_for_month(txn_qs, inc_qs, b['month_start'], b['month_end']),
             **_period(txn_qs, inc_qs, b['month_start'], b['month_end']),
         },
         'quarterly': lambda: {
             'key':      'quarterly',
             'label':    'Quarterly Report',
-            'sublabel': f"Q{b['q_num'] + 1} {today.year}",
+            'sublabel': f"Q{b['q_num'] + 1} · {_cycle_period_label(b['q_start'], b['q_end'])}",
             'detail':   _get_monthly()[b['q_num']*3:(b['q_num']+1)*3],
             **_period(txn_qs, inc_qs, b['q_start'], b['q_end']),
         },
         'half_yearly': lambda: {
             'key':      'half_yearly',
             'label':    'Half-Yearly Report',
-            'sublabel': f"{'H1' if today.month <= 6 else 'H2'} {today.year}",
-            'detail':   _get_monthly()[:6] if today.month <= 6 else _get_monthly()[6:],
+            'sublabel': f"H{b['h_num'] + 1} · {_cycle_period_label(b['h_start'], b['h_end'])}",
+            'detail':   _get_monthly()[b['h_num']*6:(b['h_num']+1)*6],
             **_period(txn_qs, inc_qs, b['h_start'], b['h_end']),
         },
         'annual': lambda: {
             'key':      'annual',
             'label':    'Annual Report',
-            'sublabel': f"Year {today.year}",
+            'sublabel': f"Year {b['year']} · {_cycle_period_label(b['year_start'], b['year_end'])}",
             'detail':   _get_monthly(),
             **_period(txn_qs, inc_qs, b['year_start'], b['year_end']),
         },

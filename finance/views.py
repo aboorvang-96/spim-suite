@@ -12,7 +12,7 @@ from .forms import TransactionForm, CategoryForm
 from branches.models import LocationSite
 from accounts.views import get_admin_id
 from accounts.date_utils import today_ist, validate_not_future
-from accounts.cycle_utils import get_salary_cycle
+from accounts.cycle_utils import get_cycle_ending_in_month, get_salary_cycle
 
 
 # Marker prefix that attendance/signals.py stamps on every auto-generated
@@ -28,6 +28,17 @@ def _cycle_label(start, end):
         f"{start.day:02d} {start.strftime('%b %Y')} → "
         f"{end.day:02d} {end.strftime('%b %Y')}"
     )
+
+
+def _cycle_period_label(start, end):
+    """'26 Nov - 25 Dec 2026', for reports and exports (plain hyphen)."""
+    return _cycle_label(start, end).replace('→', '-')
+
+
+def _cycle_key_label(key):
+    """Period label for a cycle key ('YYYY-MM' of the cycle's end month)."""
+    c = get_cycle_ending_in_month(datetime.date.fromisoformat(f'{key}-01'))
+    return _cycle_period_label(c['start'], c['end'])
 
 
 def _available_cycles(n=8):
@@ -929,6 +940,17 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
     cycle_start, cycle_end, cycle_label = _resolve_active_cycle(request)
     cycle_scope_active = False
 
+    # The month picker means the 26→25 cycle ending in that month, so it
+    # becomes the active cycle for rows, cards, salary and exports alike.
+    if month:
+        first = _parse_iso_date(f'{month}-01')
+        if first:
+            c = get_cycle_ending_in_month(first)
+            cycle_start, cycle_end = c['start'], c['end']
+            cycle_label = _cycle_label(cycle_start, cycle_end)
+        else:
+            month = ''
+
     if cat_ids:
         qs = qs.filter(category_id__in=cat_ids)
 
@@ -940,7 +962,7 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
         if to_date:
             qs = qs.filter(date__lte=to_date)
     elif month:
-        qs = qs.filter(date__startswith=month)
+        qs = qs.filter(date__gte=cycle_start, date__lte=cycle_end)
     else:
         # No manual date narrowing → apply the salary cycle window.
         # all_cycles=True (site-card rows) leaves it off: the card's own
@@ -1134,7 +1156,7 @@ def transaction_list(request):
             return d == _exact
         if _from or _to:
             return (not _from or d >= _from) and (not _to or d <= _to)
-        return not _month or d.isoformat().startswith(_month)
+        return not _month or cycle_start <= d <= cycle_end
 
     sites_grouped = _group_expenses_by_site(
         card_txns, request.user, seed_names=seed_site_names,
@@ -1514,7 +1536,7 @@ def _filter_summary(filters):
     def _join(v):
         return ', '.join(v) if isinstance(v, (list, tuple)) else str(v)
     parts = []
-    if filters.get('month'):         parts.append(f"Month={filters['month']}")
+    if filters.get('period_label'):  parts.append(f"Period={filters['period_label']}")
     if filters.get('date'):          parts.append(f"Date={filters['date']}")
     if filters.get('from_date') or filters.get('to_date'):
         parts.append(f"Range={filters.get('from_date') or '…'}→{filters.get('to_date') or '…'}")
@@ -1567,20 +1589,15 @@ def _export_data(request):
     exact = _parse_iso_date(filters['date'])
     from_date = _parse_iso_date(filters['from_date'])
     to_date = _parse_iso_date(filters['to_date'])
-    month = filters['month']
+    # A picked month is already the active cycle (_apply_expense_filters).
     start, end = cycle_start, cycle_end
     if exact:
         start = end = exact
     elif from_date or to_date:
         start, end = from_date, to_date
-    elif month:
-        start = _parse_iso_date(f'{month}-01')
-        if start:
-            end = (start + datetime.timedelta(days=32)).replace(day=1) \
-                - datetime.timedelta(days=1)
-        else:
-            start, end = cycle_start, cycle_end
-    cycle_scope = not (exact or from_date or to_date or month)
+    cycle_scope = not (exact or from_date or to_date)
+    if cycle_scope:
+        filters['period_label'] = _cycle_period_label(start, end)
     plain = not any(filters[k] for k in
                     ('categories', 'accounts', 'income_sources', 'search'))
     wanted = {('' if s == 'UNASSIGNED' else site_key(s))
@@ -1599,7 +1616,8 @@ def _export_data(request):
             if wanted is None or site_key(line['site']) in wanted:
                 salary_ref.append({
                     'site': line['site'] if site_key(line['site']) else NO_SITE_LABEL,
-                    'date': line['date'], 'cycle': line['cycle'],
+                    'date': line['date'],
+                    'cycle': _cycle_key_label(line['cycle']),
                     'amount': line['amount'],
                 })
 
@@ -1771,7 +1789,7 @@ def _render_expenses_pdf(request):
         data.append(['Total salary (reference)', '', '',
                      f"{sum(float(l['amount']) for l in salary_ref):,.2f}"])
         tbl = Table(data, repeatRows=1,
-                    colWidths=[90 * mm, 30 * mm, 25 * mm, 30 * mm])
+                    colWidths=[90 * mm, 30 * mm, 48 * mm, 30 * mm])
         tbl.setStyle(TableStyle([
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f1f5f9')),
             ('FONTNAME',   (0, 0), (-1, 0), 'Helvetica-Bold'),
@@ -1858,6 +1876,7 @@ def export_expenses_excel(request):
 
     if salary_ref:
         r = summary_row + 6
+        ws.column_dimensions['C'].width = max(ws.column_dimensions['C'].width or 0, 28)
         ws.cell(row=r, column=1, value=SALARY_REFERENCE_TITLE).font = Font(bold=True)
         r += 1
         for i, h in enumerate(('Site', 'Date', 'Cycle', 'Salary'), start=1):
