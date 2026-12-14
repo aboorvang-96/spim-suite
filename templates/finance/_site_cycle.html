@@ -1,0 +1,109 @@
+{% comment %}
+  Shared by the Income page and the Expense Manager site cards: which 26→25
+  cycle a date is in, repainting a card for the cycle picked in its dropdown,
+  and the "what makes up Opening" breakdown. All figures come from the card's
+  data-monthly / data-totals (finance.services.site_cards); nothing is
+  calculated from the table rows.
+{% endcomment %}
+<style>
+  .opening-breakdown { font-size: 11px; color: #64748b; margin: 4px 0; }
+  .opening-breakdown summary { cursor: pointer; font-weight: 700; }
+  .opening-breakdown table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+  .opening-breakdown th, .opening-breakdown td {
+    padding: 2px 6px; text-align: right; border-bottom: 1px solid #f1f5f9;
+  }
+  .opening-breakdown th:first-child, .opening-breakdown td:first-child { text-align: left; }
+</style>
+<script>
+window.SpimSiteCycle = (function () {
+  // 'YYYY-MM' of the END month of the 26→25 cycle holding an ISO date: the
+  // same key the card's cycle dropdown uses.
+  function keyFor(iso) {
+    const p = (iso || '').split('-').map(Number);
+    let y = p[0], m = p[1];
+    if (p[2] >= 26) { m += 1; if (m > 12) { m = 1; y += 1; } }
+    return y + '-' + String(m).padStart(2, '0');
+  }
+
+  function num(n) { return parseFloat(n) || 0; }
+  function abs2(n) { return Math.abs(num(n)).toFixed(2); }
+  function signed(n) {
+    const v = num(n);
+    return (v > 0 ? '+' : v < 0 ? '-' : '') + '₹' + abs2(v);
+  }
+  function data(card, name) {
+    try { return JSON.parse(card.dataset[name] || '{}'); } catch (_) { return {}; }
+  }
+
+  function renderBreakdown(card, key, monthly) {
+    const statRow = card.querySelector('.site-stat-row');
+    const sel = card.querySelector('.card-month-picker');
+    if (!statRow || !sel) return;
+    let box = card.querySelector('.opening-breakdown');
+    if (!box) {
+      box = document.createElement('details');
+      box.className = 'opening-breakdown';
+      box.innerHTML = '<summary title="Click to see the earlier cycles that make up Opening">' +
+        'Opening = credits minus expenses of earlier cycles</summary><div></div>';
+      statRow.insertAdjacentElement('afterend', box);
+    }
+    const body = box.querySelector('div');
+    if (!key || key === 'all') {
+      body.textContent = 'All Cycles has no opening balance.';
+      return;
+    }
+    const labels = {};
+    Array.from(sel.options).forEach(function (o) { labels[o.value] = o.textContent; });
+    const earlier = Object.keys(monthly).sort().filter(function (k) {
+      return k < key && (num(monthly[k].credit) || num(monthly[k].debit));
+    });
+    if (!earlier.length) {
+      body.textContent = 'No entries in earlier cycles.';
+      return;
+    }
+    const table = document.createElement('table');
+    function addRow(cells, tag) {
+      const tr = table.insertRow();
+      cells.forEach(function (text) {
+        const cell = document.createElement(tag || 'td');
+        cell.textContent = text;
+        tr.appendChild(cell);
+      });
+    }
+    addRow(['Cycle', 'Credit', 'Expenses', 'Balance'], 'th');
+    earlier.forEach(function (k) {
+      const m = monthly[k];
+      addRow([labels[k] || k, '₹' + abs2(m.credit), '₹' + abs2(m.debit), signed(m.balance)]);
+    });
+    addRow(['Opening of selected cycle', '', '', signed((monthly[key] || {}).opening)], 'th');
+    body.replaceChildren(table);
+  }
+
+  // Repaint Opening / Credit / Debit / Balance for the dropdown's cycle.
+  function applySummary(card) {
+    const sel = card.querySelector('.card-month-picker');
+    if (!sel) return;
+    const key = sel.value || 'all';
+    const monthly = data(card, 'monthly');
+    const m = key === 'all' ? data(card, 'totals') : (monthly[key] || {});
+
+    const openingEl = card.querySelector('.site-stat .val.opening');
+    const creditEl  = card.querySelector('.site-stat .val.credit');
+    const debitEl   = card.querySelector('.site-stat .val.debit');
+    const balanceEl = card.querySelector('.site-stat .val.bal-pos, .site-stat .val.bal-neg');
+
+    if (openingEl) openingEl.textContent = signed(m.opening);
+    if (creditEl)  creditEl.textContent  = '+₹' + abs2(m.credit);
+    if (debitEl)   debitEl.textContent   = '-₹' + abs2(m.debit);
+    if (balanceEl) {
+      const balance = num(m.balance);
+      balanceEl.textContent = (balance >= 0 ? '+' : '-') + '₹' + abs2(balance);
+      balanceEl.classList.remove('bal-pos', 'bal-neg');
+      balanceEl.classList.add(balance >= 0 ? 'bal-pos' : 'bal-neg');
+    }
+    renderBreakdown(card, key, monthly);
+  }
+
+  return { keyFor: keyFor, applySummary: applySummary };
+})();
+</script>

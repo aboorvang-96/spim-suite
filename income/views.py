@@ -319,12 +319,14 @@ def income_list(request):
         request.user, admin_id, seed_site_names,
     )
 
-    # Cycle-scoped KPI tiles (Total Credits / Total Debits / Net Balance).
-    # Read from the same ledger as the site cards, so tiles == Σ cards.
+    # Cycle-scoped KPI tiles (Total Credits / Total Debits / Net Balance) are
+    # the sum of the site cards on this page, so a site filter narrows both.
     # Net Balance includes what earlier cycles carried forward.
-    _cycle_credits = ledger['totals']['credit']
-    _cycle_debits = ledger['totals']['debit']
-    _cycle_opening = ledger['totals']['opening']
+    from decimal import Decimal as _Dec
+    _cycle_credits, _cycle_debits, _cycle_opening = (
+        sum((c[field] for c in sites_grouped), _Dec('0'))
+        for field in ('credit', 'debit', 'opening')
+    )
     _cycle_net = _cycle_opening + _cycle_credits - _cycle_debits
     _cycle_range_label = '{} - {} {}'.format(
         salary_cycle['start'].strftime('%d %b'),

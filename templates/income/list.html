@@ -43,6 +43,7 @@
 {% endblock %}
 
 {% block content %}
+{% include 'finance/_site_cycle.html' %}
 <style>
   /* Income page layout — mirrors Expense module structure */
   .income-page-container {
@@ -690,6 +691,11 @@
                     </td>
                   </tr>
                   {% endfor %}
+                  <tr class="inline-income-cycle-empty" hidden>
+                    <td colspan="6" style="text-align:center;color:#94a3b8;padding:16px;">
+                      No income entries in this cycle.
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -782,6 +788,7 @@
      Endpoints reused: income:add, income:edit, income:delete, income:autocomplete.
      No modal, no page reload; server responses are the source of truth. -->
 <style>
+  .inline-income-panel tr.cycle-hidden { display: none; }
   .inline-income-panel .inline-input {
     width: 100%; box-sizing: border-box;
     padding: 4px 6px; font-size: 12px;
@@ -912,6 +919,73 @@
       remarks: tr.getAttribute('data-remarks') || '',
     };
   }
+  // Card cycle dropdown: same behaviour as the Expense Manager. The card's
+  // figures repaint and the table lists only that cycle's rows; earlier
+  // cycles are inside Opening.
+  function applyCard(card) {
+    window.SpimSiteCycle.applySummary(card);
+    const sel = card.querySelector('.card-month-picker');
+    const key = sel ? sel.value : 'all';
+    const rows = card.querySelectorAll('.inline-income-tbody tr.inline-income-row[data-date]');
+    let visible = 0;
+    rows.forEach((tr) => {
+      const show = key === 'all' || window.SpimSiteCycle.keyFor(tr.dataset.date) === key;
+      tr.classList.toggle('cycle-hidden', !show);
+      if (show) visible += 1;
+    });
+    const empty = card.querySelector('.inline-income-cycle-empty');
+    if (empty) empty.hidden = !(rows.length && !visible);
+  }
+  function selectCycle(card, key) {
+    const sel = card && card.querySelector('.card-month-picker');
+    if (sel && Array.from(sel.options).some((o) => o.value === key)) sel.value = key;
+    if (card) applyCard(card);
+  }
+
+  // After a save/delete, reload so Opening, the card, the top tiles and the
+  // salary panel are recomputed by the server, then reopen the same card.
+  const REOPEN_KEY = 'income_reopen_card';
+  function reloadKeepingPlace(card, savedDate) {
+    if (card) {
+      const sel = card.querySelector('.card-month-picker');
+      let cycle = sel ? sel.value : '';
+      if (savedDate && cycle !== 'all') cycle = window.SpimSiteCycle.keyFor(savedDate);
+      try {
+        sessionStorage.setItem(REOPEN_KEY, JSON.stringify(
+          { site: card.dataset.siteKey, cycle: cycle, y: window.scrollY }));
+      } catch (_) {}
+    }
+    window.location.reload();
+  }
+  function reopenSavedCard() {
+    let state = null;
+    try {
+      state = JSON.parse(sessionStorage.getItem(REOPEN_KEY) || 'null');
+      sessionStorage.removeItem(REOPEN_KEY);
+    } catch (_) {}
+    if (!state) return;
+    const card = Array.from(document.querySelectorAll('.income-card-v5'))
+      .find((c) => c.dataset.siteKey === state.site);
+    if (!card) return;
+    selectCycle(card, state.cycle);
+    const view = card.querySelector('[data-view-site]');
+    if (view) view.click();
+    window.scrollTo(0, state.y || 0);
+  }
+  // Used by the "Edit in Income" link handler further down the page.
+  window.spimShowIncomeRow = function (row) {
+    selectCycle(row.closest('.income-card-v5'),
+                window.SpimSiteCycle.keyFor(row.dataset.date));
+  };
+
+  document.addEventListener('change', (e) => {
+    const sel = e.target.closest && e.target.closest('.income-card-v5 .card-month-picker');
+    if (sel) applyCard(sel.closest('.income-card-v5'));
+  });
+  document.querySelectorAll('.income-card-v5').forEach(applyCard);
+  // After the View click handler below is registered.
+  setTimeout(reopenSavedCard, 0);
+
   function writeRowData(tr, d) {
     tr.setAttribute('data-date', d.date || '');
     tr.setAttribute('data-from-account', d.from || '');
@@ -1027,6 +1101,7 @@
       const tbody = tr.closest('tbody');
       const empty = tbody && tbody.querySelector('.inline-income-empty-row');
       if (empty) empty.remove();
+      reloadKeepingPlace(tr.closest('.income-card-v5'), d.date);
     } catch (err) {
       showRowError(tr, 'Network error — please retry.');
       btn.disabled = false;
@@ -1052,7 +1127,9 @@
         },
       });
       if (resp.ok || resp.status === 302) {
+        const card = tr.closest('.income-card-v5');
         tr.remove();
+        reloadKeepingPlace(card, '');
       } else {
         btn.disabled = false;
         alert('Delete failed.');
@@ -1397,6 +1474,8 @@
       };
       writeRow(tr, d);
       tr.innerHTML = buildReadRow(d);
+      // Salary income counts in the site's Credit: recompute cards and tiles.
+      window.location.reload();
     }).catch(function () {
       showRowError(tr, "Network error — please retry.");
       b.disabled = false;
@@ -1428,6 +1507,7 @@
         tr.removeAttribute("data-income-id");
         writeRow(tr, d);
         tr.innerHTML = buildReadRow(d);
+        window.location.reload();
       } else {
         b.disabled = false; alert("Delete failed.");
       }
@@ -1764,9 +1844,14 @@ window.addEventListener('load', function () {
     var view = card && card.querySelector('[data-view-site]');
     if (view) view.click();
   }
+  window.spimShowIncomeRow(row);
   var edit = row.querySelector('.inline-row-edit-btn');
   if (edit) edit.click();
   row.scrollIntoView({ block: 'center' });
+  // So the reload after saving does not open edit mode again.
+  var url = new URL(window.location.href);
+  url.searchParams.delete('edit_income');
+  window.history.replaceState(null, '', url);
 });
 </script>
 {% endblock %}

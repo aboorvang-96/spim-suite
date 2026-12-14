@@ -101,6 +101,7 @@
 {% endblock %}
 
 {% block content %}
+{% include 'finance/_site_cycle.html' %}
 <style>
     /* ══════════════════════════════════════════════════════════════════
        UNIFIED ERP ARCHITECTURE - EXPENSE MODULE REBUILD (V5)
@@ -2371,14 +2372,10 @@
       return '-₹' + Math.abs(n).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
     }
 
-    // Salary cycle (26th -> 25th) a date falls in, as the 'YYYY-MM' key of
-    // its END month: the same key the card's cycle dropdown uses.
-    function cycleKeyFor(iso) {
-      const p = (iso || '').split('-').map(Number);
-      let y = p[0], m = p[1];
-      if (p[2] >= 26) { m += 1; if (m > 12) { m = 1; y += 1; } }
-      return y + '-' + String(m).padStart(2, '0');
-    }
+    // Cycle keys and card repainting are shared with the Income page
+    // (finance/_site_cycle.html).
+    const cycleKeyFor = window.SpimSiteCycle.keyFor;
+    const applyCardSummary = window.SpimSiteCycle.applySummary;
 
     // Show only the rows dated inside the card's selected cycle, and count
     // the expense entries among them.
@@ -2436,7 +2433,7 @@
       const sel = card.querySelector('.card-month-picker');
       if (sel && Array.from(sel.options).some(function (o) { return o.value === state.cycle; })) {
         sel.value = state.cycle;
-        applyCardMonthlySummary(card, sel.value);
+        applyCardSummary(card);
       }
       const view = card.querySelector('.site-card-view-btn');
       if (view) view.click();
@@ -2679,7 +2676,7 @@
           const card = target.closest('.expense-card-v5');
           if (!card) return;
           const monthVal = target.value || '';
-          applyCardMonthlySummary(card, monthVal);
+          applyCardSummary(card);
           // Fix 1 — also filter the detail-panel rows by month so the card
           // header dropdown is the single source of truth (the redundant
           // "Monthly View" picker inside the panel has been removed).
@@ -2698,59 +2695,9 @@
       }
     }
 
-    // ── Card-level month dropdown (replaces the static latest_date span) ──
-    // The dropdown defaults to the current month. When it changes, the card's
-    // Credit/Debit/Balance tiles update from the per-site monthly breakdown
-    // (data-monthly), with "all" falling back to the all-time totals
-    // (data-totals). The detail panel and its rows are unaffected.
-    function _fmtTile(n) {
-      const v = Math.abs(parseFloat(n) || 0).toFixed(2);
-      return v;
-    }
-    function applyCardMonthlySummary(card, monthKey) {
-      let monthly = {};
-      let totals  = { credit: 0, debit: 0, balance: 0 };
-      try { monthly = JSON.parse(card.dataset.monthly || '{}'); } catch (_) {}
-      try { totals  = JSON.parse(card.dataset.totals  || '{}'); } catch (_) {}
-
-      let credit, debit, balance;
-      if (!monthKey || monthKey === 'all') {
-        credit  = parseFloat(totals.credit)  || 0;
-        debit   = parseFloat(totals.debit)   || 0;
-        balance = parseFloat(totals.balance) || 0;
-      } else {
-        const m = monthly[monthKey] || {};
-        credit  = parseFloat(m.credit)  || 0;
-        debit   = parseFloat(m.debit)   || 0;
-        balance = (parseFloat(m.balance) || (credit - debit));
-      }
-
-      const openingEl = card.querySelector('.site-stat .val.opening');
-      if (openingEl) {
-        const m = monthKey && monthKey !== 'all' ? (monthly[monthKey] || {}) : totals;
-        const opening = parseFloat(m.opening) || 0;
-        openingEl.textContent = (opening > 0 ? '+' : opening < 0 ? '-' : '') + '₹' + _fmtTile(opening);
-      }
-
-      const creditEl  = card.querySelector('.site-stat .val.credit');
-      const debitEl   = card.querySelector('.site-stat .val.debit');
-      const balanceEl = card.querySelector('.site-stat .val.bal-pos, .site-stat .val.bal-neg');
-
-      if (creditEl) creditEl.textContent = '+₹' + _fmtTile(credit);
-      if (debitEl)  debitEl.textContent  = '-₹' + _fmtTile(debit);
-      if (balanceEl) {
-        balanceEl.textContent = (balance >= 0 ? '+' : '-') + '₹' + _fmtTile(balance);
-        balanceEl.classList.remove('bal-pos', 'bal-neg');
-        balanceEl.classList.add(balance >= 0 ? 'bal-pos' : 'bal-neg');
-      }
-    }
     function initCardMonthSummaries() {
       if (!expenseGrid) return;
-      expenseGrid.querySelectorAll('.expense-card-v5').forEach(function (card) {
-        const sel = card.querySelector('.card-month-picker');
-        if (!sel) return;
-        applyCardMonthlySummary(card, sel.value || '');
-      });
+      expenseGrid.querySelectorAll('.expense-card-v5').forEach(applyCardSummary);
     }
 
     // ── Fix 2 — per-site colour accent (Expense Manager only) ────────

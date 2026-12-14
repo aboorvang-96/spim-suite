@@ -193,11 +193,11 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
     # earlier site-detail Add-Row submissions wrote back into location_site.
     # This is what fixes the "two (No Site) cards" symptom — the grouping
     # key is now identical regardless of how the row was created.
+    from finance.services.site_cards import site_key
+
     def _site_key_display(raw):
-        s = (raw or '').strip()
-        if not s or s.lower() == '(no site)':
-            return '', '(No Site)'
-        return s.lower(), s
+        k = site_key(raw)
+        return (k, (raw or '').strip()) if k else ('', '(No Site)')
 
     def _cycle_key_for(d):
         """Cycle bucket key for a date. Uses SPIM 26→25 cycle month_key
