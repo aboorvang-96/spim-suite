@@ -780,7 +780,7 @@ def compute_cycle_salary_total(admin_id, cycle_start, cycle_end, is_vehicle=None
     return total
 
 
-def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end):
+def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end, data=None):
     """Per-site salary accrual for a cycle. Sum-matches compute_cycle_salary_total.
 
     Pass 1: iterate every AttendanceRecord for the tenant in the cycle
@@ -805,24 +805,18 @@ def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end):
     {'date': date, 'amount': Decimal}. Panel builder aggregates.
     """
     from collections import defaultdict
-    from attendance.models import AttendanceRecord
     from attendance.site_utils import resolve_working_site, OFFICE_SITE_NAME
+    from .salary_data import SalaryData
 
+    # A caller covering several cycles passes one SalaryData, so the rows are
+    # read once rather than per cycle and per employee.
+    data = data or SalaryData(admin_id)
     today = datetime.date.today()
     upper = cycle_end if cycle_end <= today else today
-    qs = (
-        AttendanceRecord.objects
-        .filter(
-            employee__admin_id=admin_id,
-            date__gte=cycle_start,
-            date__lte=upper,
-        )
-        .select_related('employee', 'site_ref')
-    )
 
     by_site = defaultdict(list)
     attended_by_emp = defaultdict(lambda: Decimal('0'))
-    for att in qs:
+    for att in data.records_between(cycle_start, upper):
         # Defensive Sunday rule: mirror _compute_attendance_breakdown so a
         # future-Sunday holiday row leaking past date__lte=today never
         # credits pay in the panel either.
@@ -839,13 +833,11 @@ def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end):
     target_date = cycle_end.replace(day=1)
     office_residual = Decimal('0')
     expected_total = Decimal('0')
-    for e in Employee.objects.filter(admin_id=admin_id):
-        salary_record = e.salary_history.filter(
-            month__year=target_date.year, month__month=target_date.month,
-        ).first()
+    for e in data.employees:
+        salary_record = data.salary_record(e, target_date)
         gross_base = Decimal(str(salary_record.basic_salary if salary_record else (e.base_salary or 0)))
         try:
-            earn_dec, _ = _compute_attendance_breakdown(e, target_date, gross_base)
+            earn_dec = data.earnings(e, target_date, gross_base)
         except Exception:
             earn_dec = gross_base
         expected = compute_net_pay_for_record(earn_dec, salary_record)

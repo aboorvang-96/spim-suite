@@ -316,7 +316,7 @@ def income_list(request):
     # cycle. Each row shows the expense-side salary total for that site
     # in the same cycle (read-only Total Amount column).
     salary_panel_rows, salary_cycle = _build_salary_income_panel(
-        request.user, admin_id, seed_site_names,
+        request.user, admin_id, seed_site_names, ledger['salary_by_site'],
     )
 
     # Cycle-scoped KPI tiles (Total Credits / Total Debits / Net Balance) are
@@ -388,7 +388,7 @@ def income_list(request):
     })
 
 
-def _salary_cycle_expense_totals(admin_id, cycle):
+def _salary_cycle_expense_totals(admin_id, cycle, by_site=None):
     """{site_lower: {'display': str, 'total': Decimal}} — expense-side
     salary sums per site for the given cycle.
 
@@ -405,11 +405,13 @@ def _salary_cycle_expense_totals(admin_id, cycle):
     from finance.services.salary_ledger import salary_by_cycle
 
     out = {}
-    try:
-        key = get_salary_cycle(cycle['end'])['month_key']
-        by_site = salary_by_cycle(admin_id, key, include_history=False).get(key, {})
-    except Exception:
-        by_site = {}
+    # `by_site` is this cycle's salary when the caller's ledger already has it.
+    if by_site is None:
+        try:
+            key = get_salary_cycle(cycle['end'])['month_key']
+            by_site = salary_by_cycle(admin_id, key, include_history=False).get(key, {})
+        except Exception:
+            by_site = {}
     for raw_site, entries in by_site.items():
         raw = (raw_site or '').strip()
         if not raw:
@@ -435,7 +437,7 @@ def _salary_cycle_expense_totals(admin_id, cycle):
     return out
 
 
-def _build_salary_income_panel(user, admin_id, seed_site_names):
+def _build_salary_income_panel(user, admin_id, seed_site_names, salary_by_site=None):
     """Return (rows, cycle_dict) for the Salary Income side panel.
 
     Site set: the SAME shared seed the expense cards + expense salary panel
@@ -456,7 +458,7 @@ def _build_salary_income_panel(user, admin_id, seed_site_names):
     from projects.utils import client_site_label
     cycle = get_salary_cycle(today_ist())
 
-    exp_totals = _salary_cycle_expense_totals(admin_id, cycle)
+    exp_totals = _salary_cycle_expense_totals(admin_id, cycle, salary_by_site)
 
     # Existing Income salary rows for this cycle, keyed by site (lower).
     # Should be at most one per site under the upsert rule; legacy

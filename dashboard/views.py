@@ -35,12 +35,9 @@ def index(request):
         projects  = Project.objects.filter(owner=user)
         invoices  = Invoice.objects.filter(created_by=user)
 
-    # Total income = Income model only (canonical income source, matches Reports)
-    total_income  = income_qs.aggregate(t=Sum('amount'))['t'] or 0
     # Site expenses exclude salary. Salary is shown on its own, for reference,
     # and is never subtracted from the balance.
     site_txns = exclude_salary_rows(txns.filter(type='expense'))
-    total_expense = site_txns.aggregate(t=Sum('amount'))['t'] or 0
     total_salary = None
     if user.is_admin:
         # Same ledger as the Expense / Income pages.
@@ -49,15 +46,20 @@ def index(request):
         total_income = ledger['all_time']['credit']
         total_expense = ledger['all_time']['debit']
         total_salary = ledger['all_time']['salary']
+    else:
+        # Total income = Income model only (canonical source, matches Reports)
+        total_income  = income_qs.aggregate(t=Sum('amount'))['t'] or 0
+        total_expense = site_txns.aggregate(t=Sum('amount'))['t'] or 0
 
     chart = []
     for i in range(5, -1, -1):
         ms      = today.replace(day=1) - relativedelta(months=i)
         me      = ms + relativedelta(months=1)
-        inc = income_qs.filter(date__gte=ms, date__lt=me).aggregate(t=Sum('amount'))['t'] or 0
-        exp = site_txns.filter(date__gte=ms, date__lt=me).aggregate(t=Sum('amount'))['t'] or 0
         point = {'month': ms.strftime('%b %y')}
-        if user.is_admin:
+        if not user.is_admin:
+            inc = income_qs.filter(date__gte=ms, date__lt=me).aggregate(t=Sum('amount'))['t'] or 0
+            exp = site_txns.filter(date__gte=ms, date__lt=me).aggregate(t=Sum('amount'))['t'] or 0
+        else:
             # Same figures as the site cards: a month is the 26→25 cycle
             # ending in it. Salary (counted once) is a separate series.
             key = ms.strftime('%Y-%m')

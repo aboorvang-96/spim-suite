@@ -71,6 +71,9 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
 
+    # Logs requests slower than 2 s (config/middleware.py)
+    'config.middleware.SlowRequestMiddleware',
+
     # WhiteNoise
     'whitenoise.middleware.WhiteNoiseMiddleware',
 
@@ -219,6 +222,21 @@ STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 MEDIA_URL = '/media/'
 
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# -------------------------------------------------------------------
+# LOGGING
+# -------------------------------------------------------------------
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'console': {'class': 'logging.StreamHandler'},
+    },
+    'loggers': {
+        'spim.slow': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
+    },
+}
 
 # -------------------------------------------------------------------
 # DEFAULT AUTO FIELD

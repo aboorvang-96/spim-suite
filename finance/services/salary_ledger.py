@@ -41,18 +41,14 @@ def exclude_salary_rows(qs):
                       | Q(reference__startswith=PAYROLL_PREFIX))
 
 
-def _attendance_figure(employee, month_date):
+def _attendance_figure(data, employee, month_date):
     """What the attendance-based calculation charges one employee for the
     payroll month: the same calls compute_cycle_salary_by_site makes."""
-    from employees.views import (
-        _compute_attendance_breakdown, compute_net_pay_for_record,
-    )
-    record = employee.salary_history.filter(
-        month__year=month_date.year, month__month=month_date.month,
-    ).first()
+    from employees.utils import compute_net_pay_for_record
+    record = data.salary_record(employee, month_date)
     base = Decimal(str(record.basic_salary if record else (employee.base_salary or 0)))
     try:
-        earned, _ = _compute_attendance_breakdown(employee, month_date, base)
+        earned = data.earnings(employee, month_date, base)
     except Exception:
         earned = base
     return compute_net_pay_for_record(earned, record)
@@ -98,17 +94,16 @@ def salary_by_cycle(admin_id, cycle_key, include_history=True):
     """
     from accounts.cycle_utils import get_salary_cycle
     from accounts.date_utils import today_ist
-    from attendance.models import AttendanceRecord
     from attendance.site_utils import OFFICE_SITE_NAME
-    from employees.models import Employee
+    from employees.salary_data import SalaryData
     from employees.views import compute_cycle_salary_by_site
 
+    data = SalaryData(admin_id)     # read once, shared by every cycle below
+    today = today_ist()
     attended = {
-        (emp, get_salary_cycle(d)['month_key'])
-        for emp, d in AttendanceRecord.objects
-        .filter(employee__admin_id=admin_id, date__lte=today_ist())
-        .values_list('employee_id', 'date')
-        if d
+        (r.employee_id, get_salary_cycle(r.date)['month_key'])
+        for r in data.records
+        if r.date and r.date <= today
     }
 
     def _cycle(ck):
@@ -121,7 +116,8 @@ def salary_by_cycle(admin_id, cycle_key, include_history=True):
     out = {}
     for ck in computed:
         c = _cycle(ck)
-        by_site = compute_cycle_salary_by_site(admin_id, c['start'], c['end'])
+        by_site = compute_cycle_salary_by_site(
+            admin_id, c['start'], c['end'], data=data)
         out[ck] = {site: list(rows) for site, rows in by_site.items()}
 
     # Payroll rows that are the only salary record for (employee, cycle).
@@ -139,8 +135,7 @@ def salary_by_cycle(admin_id, cycle_key, include_history=True):
             continue
         only_record[key].append((site or '', amount or Decimal('0')))
 
-    employees = {e.pk: e for e in Employee.objects.filter(
-        admin_id=admin_id, pk__in={emp for emp, _ck in only_record})}
+    employees = {e.pk: e for e in data.employees}
 
     for (emp, ck), rows in only_record.items():
         try:
@@ -149,7 +144,7 @@ def salary_by_cycle(admin_id, cycle_key, include_history=True):
             continue
         by_site = out.setdefault(ck, {})
         if ck in computed and emp in employees:
-            fallback = _attendance_figure(employees[emp], end.replace(day=1))
+            fallback = _attendance_figure(data, employees[emp], end.replace(day=1))
             if fallback:
                 by_site.setdefault(OFFICE_SITE_NAME, []).append(
                     {'date': end, 'amount': -fallback})

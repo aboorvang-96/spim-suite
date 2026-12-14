@@ -186,12 +186,29 @@ def client_site_label(admin_id, site_name):
         return ''
     try:
         from .models import Site as ProjSite
-        matches = list(
-            ProjSite.objects
-            .filter(admin_id=admin_id, name__iexact=name)
-            .select_related('client')
-            .values_list('client__name', 'name')[:2]
-        )
+        from config.request_memo import current
+        memo = current()
+        if memo is None:
+            matches = list(
+                ProjSite.objects
+                .filter(admin_id=admin_id, name__iexact=name)
+                .select_related('client')
+                .values_list('client__name', 'name')[:2]
+            )
+        else:
+            # A page asks for one label per card, filter option and panel
+            # row: read the tenant's sites once per request instead.
+            key = ('site_labels', admin_id)
+            if key not in memo:
+                by_name = {}
+                for client_name, site in (
+                    ProjSite.objects.filter(admin_id=admin_id)
+                    .values_list('client__name', 'name')
+                ):
+                    by_name.setdefault((site or '').lower(), []).append(
+                        (client_name, site))
+                memo[key] = by_name
+            matches = memo[key].get(name.lower(), [])[:2]
         if len(matches) > 1:
             import logging as _logging
             _logging.getLogger(__name__).warning(
