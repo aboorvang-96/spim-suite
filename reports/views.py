@@ -2,18 +2,23 @@ from io import BytesIO
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.http import HttpResponse
-from django.db.models import Sum
-from django.utils import timezone
+from django.db.models import Count, Min, Q, Sum
+from django.db.models.functions import Lower, Trim
 from finance.models import Transaction, Category
 from finance.services.salary_ledger import exclude_salary_rows, salary_lines
+from finance.services.site_cards import (
+    NO_SITE_LABEL, NO_SITE_VALUE, build_site_ledger, site_choices, site_key,
+)
 from income.models import Income
 from branches.models import Branch
 from accounts.views import get_admin_id
 from accounts.cycle_utils import get_cycle_ending_in_month, get_salary_cycle
-from finance.views import _cycle_period_label
-from datetime import date, timedelta, datetime as dt
-from dateutil.relativedelta import relativedelta
-from calendar import month_abbr
+from accounts.date_utils import today_ist
+from finance.views import _cycle_period_label, _parse_iso_date
+from collections import defaultdict
+from datetime import date, timedelta
+from decimal import Decimal
+from xml.sax.saxutils import escape
 import json
 
 
@@ -82,138 +87,213 @@ def _apply_filters(txn_qs, inc_qs, branch_id, cat_param, min_amt, max_amt):
     return txn_qs, inc_qs
 
 
-# ─── aggregation helpers ──────────────────────────────────────────────────────
-
-def _sum_range(qs, start, end):
-    return float(qs.filter(date__range=[start, end]).aggregate(s=Sum('amount'))['s'] or 0)
-
-
-class _Expenses:
-    """The expense side of a report: the stored non-salary rows, and apart
-    from them the counted-once salary as (date, amount) pairs for reference."""
-
-    def __init__(self, qs, salary):
-        self.qs, self.salary = qs, salary
-
-    def total(self, start, end):
-        return _sum_range(self.qs, start, end)
-
-    def salary_total(self, start, end):
-        return sum(amount for d, amount in self.salary if start <= d <= end)
-
-    def count(self, start, end):
-        return self.qs.filter(date__range=[start, end]).count()
+def _filter_site(qs, site):
+    """Narrow to one site, matching rows the way the site cards group them."""
+    if not site:
+        return qs
+    key = site_key(site)
+    qs = qs.annotate(_site=Lower(Trim('location_site')))
+    if key:
+        return qs.filter(_site=key)
+    return qs.filter(Q(_site__isnull=True)
+                     | Q(_site__in=['', NO_SITE_LABEL.lower(), NO_SITE_VALUE.lower()]))
 
 
-def _expenses(user, txn_qs, filtered):
-    """Expenses never include salary. Admins also get the shared count-once
-    salary as a reference figure; a filtered report leaves it out, as it has
-    no branch, category or single amount. Non-admins see their own rows."""
-    if not user.is_admin:
-        return _Expenses(exclude_salary_rows(txn_qs), [])
-    salary = []
-    if not filtered:
-        salary = [(l['date'], float(l['amount'])) for l in
-                  salary_lines(get_admin_id(user), per_cycle=False)]
-    return _Expenses(exclude_salary_rows(txn_qs), salary)
+# ─── period selection ─────────────────────────────────────────────────────────
+
+def _date(raw):
+    d = _parse_iso_date(raw)
+    return d if d and 2000 <= d.year <= 2100 else None
 
 
-def _period(txn_qs, inc_qs, start, end):
-    """`txn_qs` is an _Expenses."""
-    income  = _sum_range(inc_qs, start, end)
-    expense = txn_qs.total(start, end)
-    t_count = (
-        txn_qs.count(start, end) +
-        inc_qs.filter(date__range=[start, end]).count()
-    )
-    net   = income - expense
+def _select_period(params):
+    """(start, end, error). From/To dates override the cycle dropdown; with
+    neither, the current 26→25 cycle."""
+    start, end = _date(params.get('date_from')), _date(params.get('date_to'))
+    if start or end:
+        end = end or max(start, today_ist())
+        start = start or get_salary_cycle(end)['start']
+        error = ''
+        if start > end:
+            error = 'From date is after To date. Pick a From date on or before the To date.'
+        return start, end, error
+    first = _date(f"{params.get('cycle', '')}-01")
+    cycle = get_cycle_ending_in_month(first) if first else get_salary_cycle()
+    return cycle['start'], cycle['end'], ''
+
+
+def _is_cycle(start, end):
+    cycle = get_salary_cycle(end)
+    return (start, end) == (cycle['start'], cycle['end'])
+
+
+def _cycle_options(user):
+    """Dropdown cycles, current first, back to the earliest data."""
+    querysets = list(_base_qs(user))
+    if user.is_admin:
+        from attendance.models import AttendanceRecord
+        querysets.append(AttendanceRecord.objects.filter(
+            employee__admin_id=get_admin_id(user)))
+    firsts = [qs.filter(date__year__gte=2000).aggregate(m=Min('date'))['m']
+              for qs in querysets]
+    cycle = get_salary_cycle()
+    earliest = min([d for d in firsts if d] or [cycle['start']])
+    options = []
+    while True:
+        options.append({
+            'key': cycle['month_key'],
+            'label': _cycle_period_label(cycle['start'], cycle['end']),
+            'start': cycle['start'].isoformat(), 'end': cycle['end'].isoformat(),
+        })
+        if cycle['start'] <= earliest:
+            return options
+        cycle = get_salary_cycle(cycle['start'] - timedelta(days=1))
+
+
+def _presets():
+    """(name, start, end) shortcuts. The week is a calendar week; month,
+    quarter, half and year are built from 26→25 cycles."""
+    today = today_ist()
+    cycle = get_salary_cycle(today)
+    year, month = cycle['end'].year, cycle['end'].month
+
+    def _span(first, length):
+        return (get_cycle_ending_in_month(date(year, first, 1))['start'],
+                get_cycle_ending_in_month(date(year, first + length - 1, 1))['end'])
+
+    week = today - timedelta(days=today.weekday())
+    return [
+        ('Daily', today, today),
+        ('Weekly', week, week + timedelta(days=6)),
+        ('Monthly', cycle['start'], cycle['end']),
+        ('Quarterly', *_span((month - 1) // 3 * 3 + 1, 3)),
+        ('Half-Yearly', *_span((month - 1) // 6 * 6 + 1, 6)),
+        ('Yearly', *_span(1, 12)),
+    ]
+
+
+# ─── aggregation ──────────────────────────────────────────────────────────────
+
+def _by_day(qs, start, end):
+    """{date: (amount, rows)} from one grouped query."""
+    rows = (qs.filter(date__range=[start, end]).order_by()
+            .values('date').annotate(s=Sum('amount'), n=Count('id')))
+    return {r['date']: (r['s'] or Decimal('0'), r['n']) for r in rows}
+
+
+def _buckets(start, end):
+    """(label, first, last) breakdown rows: weeks of a cycle, days of a short
+    range, otherwise 26→25 cycles cut to the range."""
+    if _is_cycle(start, end):
+        first, n = start, 1
+        while first <= end:
+            last = min(first + timedelta(days=6), end)
+            yield (f"Week {n} ({first.strftime('%b %d')}–{last.strftime('%b %d')})",
+                   first, last)
+            first, n = last + timedelta(days=1), n + 1
+    elif (end - start).days <= 31:
+        day = start
+        while day <= end:
+            yield day.strftime('%a, %b %d'), day, day
+            day += timedelta(days=1)
+    else:
+        first = start
+        while first <= end:
+            cycle = get_salary_cycle(first)
+            last = min(cycle['end'], end)
+            label = _cycle_period_label(cycle['start'], cycle['end'])
+            if (first, last) != (cycle['start'], cycle['end']):
+                label += f" ({first.strftime('%d %b')} - {last.strftime('%d %b')})"
+            yield label, first, last
+            first = last + timedelta(days=1)
+
+
+def _total(values):
+    return sum(values, Decimal('0'))
+
+
+def _figures(income, expense, salary, transactions):
     total = income + expense
-    pct   = round((income / total * 100) if total else 0, 1)
     return {
-        'income': income, 'expense': expense, 'net': net,
-        'salary': txn_qs.salary_total(start, end),
-        'transactions': t_count, 'income_pct': pct,
-        'start': start.isoformat(), 'end': end.isoformat(),
+        'income': float(income), 'expense': float(expense),
+        'net': float(income - expense), 'salary': float(salary),
+        'transactions': transactions,
+        'income_pct': float(round(income / total * 100, 1)) if total else 0,
     }
 
 
-def _cycle_of(year, month):
-    """The 26→25 salary cycle ending in that month."""
-    return get_cycle_ending_in_month(date(year, month, 1))
+def _report(user, params, start, end):
+    """The selected period's totals and breakdown. Expenses never include
+    salary; salary is a counted-once reference figure.
 
+    A whole cycle with no narrowing filter other than site takes its totals
+    and Opening from the shared site ledger, like the Income page and Expense
+    Manager. Anything else is summed for the exact dates, with no Opening.
+    Non-admins see their own rows and no salary.
+    """
+    admin_id = get_admin_id(user)
+    branch, category, min_amt, max_amt, site = (
+        params.get(k, '') for k in
+        ('branch', 'category', 'min_amount', 'max_amount', 'site'))
+    key = site_key(site)
+    # Salary has no branch, category or single amount, so those leave it out.
+    # An income-category filter ('i_…') narrows income only.
+    filtered = bool(branch or min_amt or max_amt
+                    or (category and not category.startswith('i_')))
 
-def _cycle_rows(txn_qs, inc_qs, year):
-    """One row per salary cycle ending in `year`, for the monthly grouping."""
-    rows = []
-    for m in range(1, 13):
-        c = _cycle_of(year, m)
-        d = _period(txn_qs, inc_qs, c['start'], c['end'])
-        d['label'] = _cycle_period_label(c['start'], c['end'])
-        rows.append(d)
-    return rows
+    txn_qs, inc_qs = _apply_filters(*_base_qs(user), branch, category, min_amt, max_amt)
+    expense_days = _by_day(_filter_site(exclude_salary_rows(txn_qs), site), start, end)
+    income_days = _by_day(_filter_site(inc_qs, site), start, end)
 
+    salary_days = defaultdict(Decimal)
+    totals = None
+    if (user.is_admin and _is_cycle(start, end)
+            and not (branch or category or min_amt or max_amt)):
+        ledger = build_site_ledger(admin_id, start, end)
+        if site:
+            totals = {f: ledger[f].get(key, Decimal('0'))
+                      for f in ('credit', 'debit', 'opening')}
+        else:
+            totals = ledger['totals']
+        for raw, rows in ledger['salary_by_site'].items():
+            if not site or site_key(raw) == key:
+                for r in rows:
+                    salary_days[r['date']] += r['amount'] or Decimal('0')
+    elif user.is_admin and not filtered:
+        for line in salary_lines(admin_id, start, end, per_cycle=False):
+            if not site or site_key(line['site']) == key:
+                salary_days[line['date']] += line['amount']
 
-def _custom_month_rows(txn_qs, inc_qs, start, end):
-    """Calendar months of a custom range, each cut to the chosen dates, so
-    the rows add up to the range total."""
-    rows, ms = [], start.replace(day=1)
-    while ms <= end:
-        me = (ms + relativedelta(months=1)) - timedelta(days=1)
-        first, last = max(ms, start), min(me, end)
-        d = _period(txn_qs, inc_qs, first, last)
-        d['label'] = month_abbr[ms.month] + f' {ms.year}'
-        if (first, last) != (ms, me):
-            d['label'] += f' ({first.day}–{last.day})'
-        rows.append(d)
-        ms = me + timedelta(days=1)
-    return rows
+    detail = []
+    for label, first, last in _buckets(start, end):
+        inc = [v for d, v in income_days.items() if first <= d <= last]
+        exp = [v for d, v in expense_days.items() if first <= d <= last]
+        detail.append(dict(label=label, **_figures(
+            _total(s for s, _ in inc),
+            _total(s for s, _ in exp),
+            _total(a for d, a in salary_days.items() if first <= d <= last),
+            sum(n for _, n in inc + exp),
+        )))
 
-
-def _daily_rows(txn_qs, inc_qs, start, end):
-    rows, cur = [], start
-    while cur <= end:
-        d = _period(txn_qs, inc_qs, cur, cur)
-        d['label'] = cur.strftime('%a, %b %d')
-        rows.append(d)
-        cur += timedelta(days=1)
-    return rows
-
-
-def _weekly_rows_for_month(txn_qs, inc_qs, month_start, month_end):
-    rows, ws, wn = [], month_start, 1
-    while ws <= month_end:
-        we = min(ws + timedelta(days=6), month_end)
-        d  = _period(txn_qs, inc_qs, ws, we)
-        d['label'] = f"Week {wn} ({ws.strftime('%b %d')}–{we.strftime('%b %d')})"
-        rows.append(d)
-        ws  = we + timedelta(days=1)
-        wn += 1
-    return rows
-
-
-# ─── period boundaries ────────────────────────────────────────────────────────
-
-def _period_boundaries(today):
-    """The week is a calendar week. Month, quarter, half and year are built
-    from 26→25 salary cycles: a cycle belongs to the month it ends in."""
-    week_start  = today - timedelta(days=today.weekday())
-    week_end    = week_start + timedelta(days=6)
-    cycle       = get_salary_cycle()   # today in IST, as on the other pages
-    year, month = cycle['end'].year, cycle['end'].month
-    q_num       = (month - 1) // 3
-    h_num       = (month - 1) // 6
+    if totals:
+        income, expense, opening = totals['credit'], totals['debit'], totals['opening']
+    else:
+        income = _total(s for s, _ in income_days.values())
+        expense = _total(s for s, _ in expense_days.values())
+        opening = None
+    name = next((n for n, a, b in _presets() if (a, b) == (start, end)), None)
+    name = name or ('Monthly' if _is_cycle(start, end) else 'Custom')
     return {
-        'week_start': week_start, 'week_end': week_end,
-        'month_start': cycle['start'], 'month_end': cycle['end'],
-        'q_num': q_num,
-        'q_start': _cycle_of(year, q_num * 3 + 1)['start'],
-        'q_end':   _cycle_of(year, q_num * 3 + 3)['end'],
-        'h_num': h_num,
-        'h_start': _cycle_of(year, h_num * 6 + 1)['start'],
-        'h_end':   _cycle_of(year, h_num * 6 + 6)['end'],
-        'year': year,
-        'year_start': _cycle_of(year, 1)['start'],
-        'year_end':   _cycle_of(year, 12)['end'],
+        'key': name.lower(),
+        'label': f'{name} Report',
+        'sublabel': f"{start.strftime('%d %b %Y')} to {end.strftime('%d %b %Y')}",
+        'detail': detail,
+        'opening': None if opening is None else float(opening),
+        'balance': None if opening is None else float(opening + income - expense),
+        'salary_note': ('Salary is not shown with a category, branch or amount filter.'
+                        if user.is_admin and filtered else ''),
+        **_figures(income, expense, _total(salary_days.values()),
+                   sum(n for _, n in [*income_days.values(), *expense_days.values()])),
     }
 
 
@@ -253,7 +333,20 @@ def _all_categories(user):
 
 # ─── download generators ─────────────────────────────────────────────────────
 
-def _generate_xlsx(rows, period_label, today):
+def _header_lines(report, filter_text, today):
+    """Lines printed above the table on the first page of both exports."""
+    lines = [f"Period: {report['sublabel']}", f"Generated: {today.strftime('%B %d, %Y')}"]
+    if filter_text:
+        lines.append(f'Filters: {filter_text}')
+    if report['opening'] is not None:
+        lines.append(f"Opening (carried forward): ₹{report['opening']:,.2f}  |  "
+                     f"Closing balance: ₹{report['balance']:,.2f}")
+    if report['salary_note']:
+        lines.append(report['salary_note'])
+    return lines
+
+
+def _generate_xlsx(report, filter_text, today):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.utils import get_column_letter
@@ -264,10 +357,10 @@ def _generate_xlsx(rows, period_label, today):
 
     ws['A1'] = 'SPIM Suite – Financial Report'
     ws['A1'].font = Font(bold=True, size=14, color='0F172A')
-    ws['A2'] = period_label
-    ws['A2'].font = Font(size=11, color='475569')
-    ws['A3'] = f'Generated: {today.strftime("%B %d, %Y")}'
-    ws['A3'].font = Font(size=9, color='94A3B8')
+    rows = report['detail']
+    for line in _header_lines(report, filter_text, today):
+        ws.append([line])
+        ws.cell(row=ws.max_row, column=1).font = Font(size=10, color='475569')
     ws.append([])
 
     headers = ['Period', 'Income (₹)', 'Site Expenses (₹)', 'Net Balance (₹)', 'Transactions',
@@ -339,7 +432,7 @@ def _generate_xlsx(rows, period_label, today):
     return buf.getvalue()
 
 
-def _generate_pdf(rows, period_label, today):
+def _generate_pdf(report, filter_text, today):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.units import cm
@@ -355,12 +448,12 @@ def _generate_pdf(rows, period_label, today):
     story.append(Paragraph('SPIM Suite – Financial Report', ParagraphStyle(
         'T', fontSize=16, fontName='Helvetica-Bold',
         textColor=colors.HexColor('#0f172a'), spaceAfter=4)))
-    story.append(Paragraph(period_label, ParagraphStyle(
-        'S', fontSize=11, fontName='Helvetica',
-        textColor=colors.HexColor('#475569'), spaceAfter=2)))
-    story.append(Paragraph(f"Generated: {today.strftime('%B %d, %Y')}", ParagraphStyle(
-        'D', fontSize=9, fontName='Helvetica',
-        textColor=colors.HexColor('#94a3b8'), spaceAfter=12)))
+    rows = report['detail']
+    info = ParagraphStyle('S', fontSize=10, leading=14, fontName='Helvetica',
+                          textColor=colors.HexColor('#475569'))
+    for line in _header_lines(report, filter_text, today):
+        story.append(Paragraph(escape(line), info))
+    story.append(Spacer(1, 12))
 
     if not rows:
         story.append(Paragraph('No data available for this period.', getSampleStyleSheet()['Normal']))
@@ -407,220 +500,76 @@ def _generate_pdf(rows, period_label, today):
     return buf.getvalue()
 
 
-def _get_download_rows(txn_qs, inc_qs, period, today, date_from='', date_to=''):
-    """Return (rows, label) for the given period key."""
-    b = _period_boundaries(today)
-
-    if period == 'daily':
-        return ([dict({'label': today.strftime('%A, %B %d, %Y')}, **_period(txn_qs, inc_qs, today, today))],
-                f"Daily Report – {today.strftime('%B %d, %Y')}")
-
-    if period == 'weekly':
-        return (_daily_rows(txn_qs, inc_qs, b['week_start'], b['week_end']),
-                'Weekly Report – This Week')
-
-    if period == 'quarterly':
-        all_m = _cycle_rows(txn_qs, inc_qs, b['year'])
-        q = b['q_num']
-        return (all_m[q*3:(q+1)*3], f"Q{q+1} {b['year']} Quarterly Report")
-
-    if period == 'half_yearly':
-        all_m = _cycle_rows(txn_qs, inc_qs, b['year'])
-        h = b['h_num']
-        return (all_m[h*6:(h+1)*6], f"H{h+1} {b['year']} Half-Yearly Report")
-
-    if period == 'annual':
-        return (_cycle_rows(txn_qs, inc_qs, b['year']), f"Annual Report – {b['year']}")
-
-    if period == 'custom' and date_from and date_to:
-        try:
-            cs = dt.strptime(date_from, '%Y-%m-%d').date()
-            ce = dt.strptime(date_to,   '%Y-%m-%d').date()
-            if cs <= ce:
-                delta = (ce - cs).days
-                rows = (_daily_rows(txn_qs, inc_qs, cs, ce) if delta <= 31
-                        else _custom_month_rows(txn_qs, inc_qs, cs, ce))
-                return (rows, f"Custom Report {cs.strftime('%b %d')} – {ce.strftime('%b %d, %Y')}")
-        except ValueError:
-            pass
-
-    # Default: monthly
-    rows = _weekly_rows_for_month(txn_qs, inc_qs, b['month_start'], b['month_end'])
-    return (rows, f"Monthly Report – {_cycle_period_label(b['month_start'], b['month_end'])}")
-
-
 # ─── views ───────────────────────────────────────────────────────────────────
+
+def _filter_text(user, params):
+    """The non-period filters in words, for the exports."""
+    parts = []
+    site = params.get('site', '')
+    if site:
+        parts.append(f'Site={site if site_key(site) else NO_SITE_LABEL}')
+    branch = params.get('branch', '')
+    if branch.isdigit():
+        found = Branch.objects.filter(admin_id=get_admin_id(user), pk=branch).first()
+        if found:
+            parts.append(f'Branch={found.name}')
+    category = params.get('category', '')
+    if category:
+        parts.extend(f"Category={c['name']}"
+                     for c in _all_categories(user) if c['id'] == category)
+    for field, label in (('min_amount', 'Min'), ('max_amount', 'Max')):
+        if params.get(field):
+            parts.append(f'{label}={params[field]}')
+    return ' | '.join(parts)
+
 
 @login_required
 def reports_index(request):
-    user  = request.user
-    today = timezone.now().date()
+    user = request.user
+    start, end, error = _select_period(request.GET)
+    periods = [] if error else [_report(user, request.GET, start, end)]
 
-    # Task 1 + 4: period defaults to 'monthly' — shows only that card unless changed
-    period    = request.GET.get('period', 'monthly')
-    branch_id = request.GET.get('branch', '')
-    cat_param = request.GET.get('category', '')
-    min_amt   = request.GET.get('min_amount', '')
-    max_amt   = request.GET.get('max_amount', '')
-    date_from = request.GET.get('date_from', '')
-    date_to   = request.GET.get('date_to', '')
-
-    txn_qs, inc_qs = _base_qs(user)
-    txn_qs, inc_qs = _apply_filters(txn_qs, inc_qs, branch_id, cat_param, min_amt, max_amt)
-    # An income-category filter ('i_…') narrows income only.
-    txn_qs = _expenses(user, txn_qs, bool(
-        branch_id or min_amt or max_amt
-        or (cat_param and not cat_param.startswith('i_'))))
-
-    b = _period_boundaries(today)
-
-    # ── Performance fix (Task 3) ──────────────────────────────────────
-    # Previously every render computed all 6 cards (~100+ aggregate queries)
-    # only to discard 5 of them in the SHOW_MAP step below. We now derive
-    # `show_keys` first and build only the cards that will actually render.
-    # Quarterly / half-yearly / annual cards reuse one cached `monthly_rows`
-    # so we never query the same month range twice.
-    SHOW_MAP = {
-        'daily':       ['daily'],
-        'weekly':      ['weekly'],
-        'monthly':     ['monthly'],
-        'quarterly':   ['quarterly'],
-        'half_yearly': ['half_yearly'],
-        'annual':      ['annual'],
-        'custom':      ['custom'],
-        'all':         ['daily','weekly','monthly','quarterly','half_yearly','annual','custom'],
-    }
-    show_keys = SHOW_MAP.get(period, ['monthly'])
-
-    # Lazy memo: monthly_rows is shared by quarterly / half / annual cards.
-    _monthly_cache = {}
-    def _get_monthly():
-        if 'rows' not in _monthly_cache:
-            _monthly_cache['rows'] = _cycle_rows(txn_qs, inc_qs, b['year'])
-        return _monthly_cache['rows']
-
-    # Build a card only when its key is in show_keys.
-    builders = {
-        'daily': lambda: {
-            'key':      'daily',
-            'label':    'Daily Report',
-            'sublabel': f"Today – {today.strftime('%A, %B %d, %Y')}",
-            'detail':   [dict({'label': today.strftime('%A, %B %d, %Y')},
-                              **_period(txn_qs, inc_qs, today, today))],
-            **_period(txn_qs, inc_qs, today, today),
-        },
-        'weekly': lambda: {
-            'key':      'weekly',
-            'label':    'Weekly Report',
-            'sublabel': 'This Week',
-            'detail':   _daily_rows(txn_qs, inc_qs, b['week_start'], b['week_end']),
-            **_period(txn_qs, inc_qs, b['week_start'], b['week_end']),
-        },
-        'monthly': lambda: {
-            'key':      'monthly',
-            'label':    'Monthly Report',
-            'sublabel': _cycle_period_label(b['month_start'], b['month_end']),
-            'detail':   _weekly_rows_for_month(txn_qs, inc_qs, b['month_start'], b['month_end']),
-            **_period(txn_qs, inc_qs, b['month_start'], b['month_end']),
-        },
-        'quarterly': lambda: {
-            'key':      'quarterly',
-            'label':    'Quarterly Report',
-            'sublabel': f"Q{b['q_num'] + 1} · {_cycle_period_label(b['q_start'], b['q_end'])}",
-            'detail':   _get_monthly()[b['q_num']*3:(b['q_num']+1)*3],
-            **_period(txn_qs, inc_qs, b['q_start'], b['q_end']),
-        },
-        'half_yearly': lambda: {
-            'key':      'half_yearly',
-            'label':    'Half-Yearly Report',
-            'sublabel': f"H{b['h_num'] + 1} · {_cycle_period_label(b['h_start'], b['h_end'])}",
-            'detail':   _get_monthly()[b['h_num']*6:(b['h_num']+1)*6],
-            **_period(txn_qs, inc_qs, b['h_start'], b['h_end']),
-        },
-        'annual': lambda: {
-            'key':      'annual',
-            'label':    'Annual Report',
-            'sublabel': f"Year {b['year']} · {_cycle_period_label(b['year_start'], b['year_end'])}",
-            'detail':   _get_monthly(),
-            **_period(txn_qs, inc_qs, b['year_start'], b['year_end']),
-        },
-    }
-
-    display_periods = [builders[k]() for k in show_keys if k in builders]
-
-    # Custom date range — built only if explicitly requested via show_keys.
-    if 'custom' in show_keys and date_from and date_to:
-        try:
-            cs = dt.strptime(date_from, '%Y-%m-%d').date()
-            ce = dt.strptime(date_to,   '%Y-%m-%d').date()
-            if cs <= ce:
-                delta  = (ce - cs).days
-                detail = (_daily_rows(txn_qs, inc_qs, cs, ce) if delta <= 31
-                          else _custom_month_rows(txn_qs, inc_qs, cs, ce))
-                display_periods.append({
-                    'key':      'custom',
-                    'label':    'Custom Report',
-                    'sublabel': f"{cs.strftime('%b %d')} – {ce.strftime('%b %d, %Y')}",
-                    'detail':   detail,
-                    **_period(txn_qs, inc_qs, cs, ce),
-                })
-        except ValueError:
-            pass
-
-    if not display_periods:
-        display_periods = [builders['monthly']()]
-
-    admin_id   = get_admin_id(user)
-    branches   = Branch.objects.filter(admin_id=admin_id)
-
+    iso = (start.isoformat(), end.isoformat())
     return render(request, 'reports/index.html', {
-        'periods':      display_periods,
-        'periods_json': json.dumps(display_periods),
-        'branches':     branches,
-        'all_categories': _all_categories(user),  # Task 3: global categories
+        'periods':      periods,
+        'periods_json': json.dumps(periods),
+        'date_error':   error,
+        'cycles':       _cycle_options(user),
+        'selected_cycle': get_salary_cycle(end)['month_key'] if _is_cycle(start, end) else '',
+        'presets':      [{'name': n, 'start': a.isoformat(), 'end': b.isoformat(),
+                          'active': (a.isoformat(), b.isoformat()) == iso}
+                         for n, a, b in _presets()],
+        'branches':     Branch.objects.filter(admin_id=get_admin_id(user)),
+        'sites':        site_choices(get_admin_id(user)),
+        'all_categories': _all_categories(user),
         'filters': {
-            'period':     period,
-            'branch':     branch_id,
-            'category':   cat_param,
-            'min_amount': min_amt,
-            'max_amount': max_amt,
-            'date_from':  date_from,
-            'date_to':    date_to,
+            'site':       request.GET.get('site', ''),
+            'branch':     request.GET.get('branch', ''),
+            'category':   request.GET.get('category', ''),
+            'min_amount': request.GET.get('min_amount', ''),
+            'max_amount': request.GET.get('max_amount', ''),
+            'date_from':  iso[0],
+            'date_to':    iso[1],
         },
-        'today': today,
     })
 
 
 @login_required
 def reports_download(request):
-    user   = request.user
-    fmt    = request.GET.get('format', 'xlsx')
-    period = request.GET.get('period', 'monthly')
-    today  = timezone.now().date()
+    user  = request.user
+    fmt   = request.GET.get('format', 'xlsx')
+    today = today_ist()
 
-    txn_qs, inc_qs = _base_qs(user)
-    txn_qs, inc_qs = _apply_filters(
-        txn_qs, inc_qs,
-        request.GET.get('branch', ''),
-        request.GET.get('category', ''),
-        request.GET.get('min_amount', ''),
-        request.GET.get('max_amount', ''),
-    )
-    cat_param = request.GET.get('category', '')
-    txn_qs = _expenses(user, txn_qs, bool(
-        any(request.GET.get(k) for k in ('branch', 'min_amount', 'max_amount'))
-        or (cat_param and not cat_param.startswith('i_'))))
-
-    rows, period_label = _get_download_rows(
-        txn_qs, inc_qs, period, today,
-        request.GET.get('date_from', ''),
-        request.GET.get('date_to', ''),
-    )
-    fname = f"financial-report-{period}-{today.strftime('%Y%m%d')}"
+    start, end, error = _select_period(request.GET)
+    if error:
+        return HttpResponse(error, status=400)
+    report = _report(user, request.GET, start, end)
+    filter_text = _filter_text(user, request.GET)
+    fname = f"financial-report-{start.strftime('%Y%m%d')}-{end.strftime('%Y%m%d')}"
 
     # Task 6: real XLSX
     if fmt == 'xlsx':
-        content = _generate_xlsx(rows, period_label, today)
+        content = _generate_xlsx(report, filter_text, today)
         resp = HttpResponse(content, content_type=(
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
         resp['Content-Disposition'] = f'attachment; filename="{fname}.xlsx"'
@@ -628,7 +577,7 @@ def reports_download(request):
 
     # Task 5: real PDF via reportlab
     if fmt == 'pdf':
-        content = _generate_pdf(rows, period_label, today)
+        content = _generate_pdf(report, filter_text, today)
         resp = HttpResponse(content, content_type='application/pdf')
         resp['Content-Disposition'] = f'attachment; filename="{fname}.pdf"'
         return resp

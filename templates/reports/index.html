@@ -69,7 +69,7 @@
 /* Compact filter inputs row */
 .rpt-filter-row {
   display:grid;
-  grid-template-columns: 170px 110px 110px 170px 34px;
+  grid-template-columns: 170px 170px 110px 110px 170px auto;
   align-items:center;
   gap:8px;
 }
@@ -101,9 +101,11 @@
 .custom-date-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .custom-sep { font-size:13px; color:#94a3b8; }
 
+.rpt-date-error { font-size:13px; font-weight:700; color:#dc2626; }
+.rpt-filter-label { font-size:12px; font-weight:700; color:#64748b; }
 .rpt-reset-btn {
-  height:34px; width:34px; display:flex; align-items:center; justify-content:center;
-  border:1.5px solid #e2e8f0; border-radius:8px; color:#64748b; font-size:18px;
+  height:34px; padding:0 14px; justify-self:start; display:flex; align-items:center; justify-content:center; gap:6px;
+  border:1.5px solid #e2e8f0; border-radius:8px; color:#64748b; font-size:13px; font-weight:700;
   cursor:pointer; text-decoration:none; transition:all 0.15s; flex-shrink:0;
 }
 .rpt-reset-btn:hover { border-color:#ef4444; color:#ef4444; }
@@ -235,21 +237,40 @@
 
   <!-- ── Filter bar ─────────────────────────────────────────────────────── -->
   <form id="reportFilterForm" method="get" action="{% url 'reports:index' %}" class="rpt-filter-bar">
-    <input type="hidden" name="period" id="periodInput" value="{{ filters.period|default:'monthly' }}" />
+    <!-- Period: cycle dropdown, or any From/To dates (the dates win) -->
+    <div class="custom-date-row">
+      <select name="cycle" id="cycleSelect" class="rpt-filter-input" aria-label="Cycle">
+        <option value="" {% if not selected_cycle %}selected{% endif %}>Custom dates</option>
+        {% for c in cycles %}
+          <option value="{{ c.key }}" data-from="{{ c.start }}" data-to="{{ c.end }}" {% if selected_cycle == c.key %}selected{% endif %}>{{ c.label }}</option>
+        {% endfor %}
+      </select>
+      <label class="rpt-filter-label" for="dateFrom">From date</label>
+      <input type="date" name="date_from" id="dateFrom" value="{{ filters.date_from }}"
+             class="rpt-filter-input rpt-filter-date" />
+      <label class="rpt-filter-label" for="dateTo">To date</label>
+      <input type="date" name="date_to" id="dateTo" value="{{ filters.date_to }}"
+             class="rpt-filter-input rpt-filter-date" />
+    </div>
+    <div class="rpt-date-error" id="dateError" role="alert">{{ date_error }}</div>
 
-    <!-- Period toggle buttons -->
+    <!-- Shortcuts that fill the dates -->
     <div class="period-btns">
-      <button type="button" class="period-btn" data-period="daily"       onclick="setPeriod('daily', this)">Daily</button>
-      <button type="button" class="period-btn" data-period="weekly"      onclick="setPeriod('weekly', this)">Weekly</button>
-      <button type="button" class="period-btn" data-period="monthly"     onclick="setPeriod('monthly', this)">Monthly</button>
-      <button type="button" class="period-btn" data-period="quarterly"   onclick="setPeriod('quarterly', this)">Quarterly</button>
-      <button type="button" class="period-btn" data-period="half_yearly" onclick="setPeriod('half_yearly', this)">Half-Yearly</button>
-      <button type="button" class="period-btn" data-period="annual"      onclick="setPeriod('annual', this)">Yearly</button>
-      <button type="button" class="period-btn" data-period="custom"      onclick="setPeriod('custom', this)">Custom</button>
+      {% for p in presets %}
+      <button type="button" class="period-btn {% if p.active %}active{% endif %}" data-from="{{ p.start }}" data-to="{{ p.end }}">{{ p.name }}</button>
+      {% endfor %}
     </div>
 
     <!-- Compact filter inputs — one horizontal row -->
     <div class="rpt-filter-row">
+
+      <!-- Site -->
+      <select name="site" class="rpt-filter-input rpt-filter-sel">
+        <option value="">All Sites</option>
+        {% for s in sites %}
+          <option value="{{ s.value }}" {% if filters.site == s.value %}selected{% endif %}>{{ s.label }}</option>
+        {% endfor %}
+      </select>
 
       <!-- Branch -->
       <select name="branch" class="rpt-filter-input rpt-filter-sel">
@@ -278,17 +299,8 @@
       </select>
 
       <!-- Reset -->
-      <a href="{% url 'reports:index' %}" class="rpt-reset-btn" title="Reset filters">↺</a>
+      <a href="{% url 'reports:index' %}" class="rpt-reset-btn" title="Back to the current cycle">↺ Reset</a>
 
-    </div>
-
-    <!-- Custom date range — revealed only when Custom period selected -->
-    <div class="custom-date-row {% if not filters.date_from %}hidden{% endif %}" id="customDateRow">
-      <input type="date" name="date_from" value="{{ filters.date_from }}" max="{{ today_ist_iso }}"
-             class="rpt-filter-input rpt-filter-date" placeholder="From" />
-      <span class="custom-sep">–</span>
-      <input type="date" name="date_to" value="{{ filters.date_to }}" max="{{ today_ist_iso }}"
-             class="rpt-filter-input rpt-filter-date" placeholder="To" />
     </div>
   </form>
 
@@ -306,6 +318,12 @@
       <div class="rpt-card-period">{{ p.sublabel }}</div>
 
       <div class="rpt-card-stats">
+        {% if p.opening is not None %}
+        <div class="rpt-stat-row">
+          <span class="rpt-stat-label">Opening (carried forward)</span>
+          <span class="rpt-stat-val">₹{{ p.opening|floatformat:2 }}</span>
+        </div>
+        {% endif %}
         <div class="rpt-stat-row">
           <span class="rpt-stat-label">Income</span>
           <span class="rpt-stat-val inc">₹{{ p.income|floatformat:2 }}</span>
@@ -318,6 +336,12 @@
           <span class="rpt-stat-label">Net Balance</span>
           <span class="rpt-stat-val {% if p.net >= 0 %}pos{% else %}neg{% endif %}">₹{{ p.net|floatformat:2 }}</span>
         </div>
+        {% if p.balance is not None %}
+        <div class="rpt-stat-row">
+          <span class="rpt-stat-label">Closing Balance</span>
+          <span class="rpt-stat-val {% if p.balance >= 0 %}pos{% else %}neg{% endif %}">₹{{ p.balance|floatformat:2 }}</span>
+        </div>
+        {% endif %}
         <div class="rpt-stat-row">
           <span class="rpt-stat-label">Transactions</span>
           <span class="rpt-stat-val">{{ p.transactions }}</span>
@@ -328,13 +352,15 @@
         </div>
       </div>
 
+      {% if p.salary_note %}<div class="rpt-filter-label">{{ p.salary_note }}</div>{% endif %}
+
       <div class="rpt-progress-wrap">
         <div class="rpt-progress-fill" style="width:{{ p.income_pct }}%"></div>
       </div>
     </div>
     {% empty %}
     <div style="grid-column:1/-1;padding:40px;text-align:center;color:#94a3b8;font-weight:700;">
-      No report data available for the selected filters.
+      {{ date_error|default:"No report data available for the selected filters." }}
     </div>
     {% endfor %}
   </div>
@@ -401,7 +427,17 @@
 
     const nc  = p.net >= 0 ? 'inc' : 'exp';
     const ns  = p.net >= 0 ? '+₹' : '-₹';
-    document.getElementById('detSummary').innerHTML = `
+    const signed = n => (n < 0 ? '-₹' : '₹') + fmt(n);
+    const carried = p.opening === null ? '' : `
+      <div class="dsum-card">
+        <div class="dsum-label">Opening (carried forward)</div>
+        <div class="dsum-val">${signed(p.opening)}</div>
+      </div>
+      <div class="dsum-card">
+        <div class="dsum-label">Closing Balance</div>
+        <div class="dsum-val">${signed(p.balance)}</div>
+      </div>`;
+    document.getElementById('detSummary').innerHTML = carried + `
       <div class="dsum-card">
         <div class="dsum-label">Income</div>
         <div class="dsum-val inc">+₹${fmt(p.income)}</div>
@@ -454,32 +490,42 @@
     if (e.key === 'Escape') closeDetail();
   });
 
-  // ── Period buttons — set hidden input + highlight + custom row ────────
-  window.setPeriod = function (period, btn) {
-    document.querySelectorAll('.period-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById('periodInput').value = period;
+  // ── Period — cycle dropdown, date pickers and shortcuts stay in step ──
+  const form     = document.getElementById('reportFilterForm');
+  const cycleSel = document.getElementById('cycleSelect');
+  const fromEl   = document.getElementById('dateFrom');
+  const toEl     = document.getElementById('dateTo');
+  const errorEl  = document.getElementById('dateError');
 
-    const customRow = document.getElementById('customDateRow');
-    if (period === 'custom') {
-      customRow.classList.remove('hidden');
-    } else {
-      customRow.classList.add('hidden');
-      const card = document.querySelector(`.rpt-card[data-period="${period}"]`);
-      if (card) {
-        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        card.classList.add('highlighted');
-        setTimeout(() => card.classList.remove('highlighted'), 2000);
-      }
+  function applyDates(from, to) {
+    fromEl.value = from;
+    toEl.value   = to;
+    form.requestSubmit();
+  }
+
+  cycleSel.addEventListener('change', () => {
+    const opt = cycleSel.selectedOptions[0];
+    if (opt.dataset.from) applyDates(opt.dataset.from, opt.dataset.to);
+  });
+
+  document.querySelectorAll('.period-btn').forEach(btn => {
+    btn.addEventListener('click', () => applyDates(btn.dataset.from, btn.dataset.to));
+  });
+
+  [fromEl, toEl].forEach(el => el.addEventListener('change', () => {
+    const match = Array.from(cycleSel.options).find(
+      o => o.dataset.from === fromEl.value && o.dataset.to === toEl.value);
+    cycleSel.value = match ? match.value : '';
+    errorEl.textContent = '';
+  }));
+
+  // ISO dates compare correctly as text.
+  form.addEventListener('submit', e => {
+    if (fromEl.value && toEl.value && fromEl.value > toEl.value) {
+      e.preventDefault();
+      errorEl.textContent = 'From date is after To date. Pick a From date on or before the To date.';
     }
-  };
-
-  // Pre-activate the button matching the current server-side period
-  (function () {
-    const active = '{{ filters.period|default:"monthly" }}';
-    const btn = document.querySelector(`.period-btn[data-period="${active}"]`);
-    if (btn) btn.classList.add('active');
-  })();
+  });
 
   // ── Download ───────────────────────────────────────────────────────────
   window.toggleDlMenu = function (e) {
@@ -499,9 +545,8 @@
   };
 
   function _buildDownloadParams(fmt) {
+    // The submitted filters, so the file matches what is on screen.
     const params = new URLSearchParams(window.location.search);
-    // Use the hidden input value so filters + period are respected
-    params.set('period', document.getElementById('periodInput').value || 'monthly');
     params.set('format', fmt);
     return params;
   }
