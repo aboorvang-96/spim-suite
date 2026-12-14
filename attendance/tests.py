@@ -9,6 +9,7 @@ mark "disappeared" on the next page load.
 """
 import datetime
 import json
+from decimal import Decimal
 from unittest import mock
 
 from django.contrib.auth import get_user_model
@@ -17,6 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from employees.models import Employee
+from finance.models import Transaction
 
 from .models import AttendanceRecord
 
@@ -80,6 +82,28 @@ class AttendancePersistsTests(_Base):
         self.assertEqual(res['savedRows'], [])
         self.assertEqual(len(res['failures']), 1)
         self.assertEqual(res['failures'][0]['rowIndex'], 0)
+
+
+class AttendanceSalaryExpenseTests(_Base):
+    def test_new_mark_writes_the_auto_salary_expense(self):
+        # A newly created row used to carry the payload's date *string* into
+        # post_save, which raised TypeError and skipped the expense row.
+        records = [{'empId': 'T001', 'pk': self.emp.pk,
+                    'date': '2026-11-24', 'status': 'Present'}]
+        self.assertEqual(self._save(records)['saved'], 1)
+
+        rec = AttendanceRecord.objects.get(employee=self.emp)
+        rows = Transaction.objects.filter(
+            admin_id=ADMIN, reference=f'[AUTO-SAL:{rec.pk}]',
+        )
+        self.assertEqual(rows.count(), 1)
+        self.assertEqual(rows[0].date, datetime.date(2026, 11, 24))
+        # 600 over the 31-day cycle 26 Oct - 25 Nov.
+        self.assertEqual(rows[0].amount, Decimal('19.35'))
+
+        # Saving the same day again must not add a second row.
+        self._save(records)
+        self.assertEqual(rows.count(), 1)
 
 
 class AttendanceIstDateTests(_Base):
