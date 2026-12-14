@@ -191,6 +191,11 @@ def save_attendance(request):
                 'error':      '; '.join(e.messages),
             })
             continue
+        # Hand the ORM a real date: on create, update_or_create keeps the raw
+        # payload string on the instance, which broke the salary-expense
+        # post_save signal for every newly marked day.
+        if isinstance(date_val, str):
+            date_val = datetime.date.fromisoformat(date_val.strip())
         # Only treat status as authoritative when the payload actually
         # carries it. Previously, a partial update (e.g. remarks-only) that
         # omitted `status` fell through the `or 'Present'` default and
