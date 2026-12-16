@@ -277,15 +277,21 @@ def save_attendance(request):
                     continue
                 defaults['machine'] = machine_obj
 
-        # Same convention for work_details — presence in payload means
-        # authoritative, so admins can clear it by sending an empty string.
-        if 'workDetails' in record or 'work_details' in record:
+        # work_details: non-blank values are authoritative; a missing key
+        # OR a blank value both mean "leave the stored value unchanged".
+        # Previously an empty string blanked the record — the 2026-12
+        # Attendance Register no longer exposes the Work Details column
+        # inline, so a page save that omits the field (or a drawer save
+        # that echoes a blank base) must never clobber a prior value.
+        if ('workDetails' in record or 'work_details' in record) and work_details_val:
             defaults['work_details'] = work_details_val
 
-        # Client/Site FKs — presence in payload is authoritative (null
-        # clears). Both are validated against the tenant; when a Site is
-        # resolved, the legacy `site` CharField is refreshed with its name
-        # so mobile/HR consumers keep seeing a coherent site string.
+        # Site FK — presence in payload is authoritative (null clears).
+        # Validated against the tenant; when a Site is resolved, the
+        # legacy `site` CharField is refreshed with its name AND the
+        # client FK is derived from site.client automatically so the
+        # pair stays consistent (2026-12: attendance page sends only
+        # siteId; client follows the site).
         site_obj = None
         if site_in_payload:
             defaults['site_ref'] = None
@@ -302,7 +308,17 @@ def save_attendance(request):
                     continue
                 defaults['site_ref'] = site_obj
                 defaults['site']     = site_obj.name
+                # Derive client from the picked site so a site-only payload
+                # keeps the client FK in sync (spec: 2026-12 Site column).
+                defaults['client'] = site_obj.client if site_obj.client_id else None
+            else:
+                # Site explicitly cleared — client follows unless the
+                # payload also carries its own explicit client value.
+                if not client_in_payload:
+                    defaults['client'] = None
         if client_in_payload:
+            # Explicit client in payload still wins (legacy callers / SPIM
+            # Lite). Fresh attendance saves from this page omit it.
             defaults['client'] = None
             if client_id:
                 client_obj = ProjectClient.objects.filter(
@@ -424,6 +440,27 @@ def load_attendance(request):
     if date_to:
         qs = qs.filter(date__lte=date_to)
 
+    # Build a per-tenant duplicate-name set so the hydrated label matches
+    # the Site autocomplete convention: bare site name for uniques, and
+    # "name (Client)" for duplicates only.
+    _dup_site_names = {
+        row['name'] for row in (
+            Site.objects
+            .filter(admin_id=admin_id, is_active=True)
+            .values('name')
+            .annotate(c=Count('id'))
+            .filter(c__gt=1)
+        )
+    }
+
+    def _site_label(r):
+        if not r.site_ref_id:
+            return ''
+        name = r.site_ref.name
+        if name in _dup_site_names and r.site_ref.client_id:
+            return f'{name} ({r.site_ref.client.name})'
+        return name
+
     # STATUS_DISPLAY + Sunday-remap live in attendance.utils.display_status,
     # so this view and the SPIM Lite HR mobile endpoint call the same helper
     # (no duplicated Sunday logic).
@@ -451,11 +488,9 @@ def load_attendance(request):
         # the client hydrates the input without a second lookup.
         'clientId':        r.client_id,
         'siteId':          r.site_ref_id,
-        'clientSiteLabel': (
-            f'{r.site_ref.client.name} / {r.site_ref.name}'
-            if r.site_ref_id and r.site_ref.client_id
-            else (r.site_ref.name if r.site_ref_id else '')
-        ),
+        # Site-only label (2026-12). "name (Client)" only when another
+        # saved site under this tenant shares the name; uniques stay bare.
+        'clientSiteLabel': _site_label(r),
     } for r in qs]
 
     return JsonResponse({'success': True, 'records': records})
@@ -590,15 +625,32 @@ def machine_suggest(request):
     if q:
         qs = qs.filter(name__icontains=q)
     qs = qs.select_related('site', 'site__client').order_by('name')[:10]
+
+    # Site label mirrors the Site autocomplete convention: bare site name,
+    # or "name (Client)" when another saved site under this tenant shares
+    # the name. Computed once per request so a ten-row suggest stays cheap.
+    _dup_site_names = {
+        row['name'] for row in Site.objects
+            .filter(admin_id=admin_id, is_active=True)
+            .values('name')
+            .annotate(c=Count('id'))
+            .filter(c__gt=1)
+    }
+
+    def _label(m):
+        if not m.site_id:
+            return ''
+        name = m.site.name
+        if name in _dup_site_names and m.site.client_id:
+            return f'{name} ({m.site.client.name})'
+        return name
+
     rows = [{
         'id':          m.pk,
         'name':        m.name,
         'site_id':     m.site_id,
         'client_id':   m.site.client_id if m.site_id else None,
-        'site_label':  (
-            f'{m.site.client.name} / {m.site.name}'
-            if m.site_id and m.site.client_id else (m.site.name if m.site_id else '')
-        ),
+        'site_label':  _label(m),
     } for m in qs]
     return JsonResponse(rows, safe=False)
 
@@ -608,24 +660,36 @@ def client_site_suggest(request):
     """
     GET /attendance/client-sites/suggest/?q=<query>
 
-    Returns up to 10 active "Client / Site" combos from the Projects
-    registry, matched case-insensitively against the combined label.
-    Ordered by usage frequency (count of attendance rows linked to the
-    site) descending, then label — so alphabetical until usage accrues.
+    Returns up to 10 active Sites from the Projects registry, matched
+    case-insensitively against the site name. Label is the site name
+    alone; when two sites share a name within this tenant, the client
+    is appended in brackets for those entries only so admins can tell
+    duplicates apart ("Yard A (Acme)"). Ordered by usage frequency
+    (count of attendance rows linked to the site) descending, then
+    label — so alphabetical until usage accrues.
     """
     admin_id = get_admin_id(request.user)
     q = (request.GET.get('q') or '').strip().lower()
-    sites = (
+    sites = list(
         Site.objects
         .filter(admin_id=admin_id, is_active=True, client__is_active=True)
         .select_related('client')
         .annotate(usage=Count('attendance_entries'))
     )
+    # Count how often each site-name occurs so duplicates can be
+    # disambiguated with "name (Client)" and uniques stay bare.
+    name_counts = {}
+    for s in sites:
+        name_counts[s.name] = name_counts.get(s.name, 0) + 1
+
     rows = []
     for s in sites:
-        label = f'{s.client.name} / {s.name}'
-        if q and q not in label.lower():
+        if q and q not in s.name.lower():
             continue
+        if name_counts.get(s.name, 0) > 1 and s.client_id:
+            label = f'{s.name} ({s.client.name})'
+        else:
+            label = s.name
         rows.append({
             'client_id': s.client_id,
             'site_id':   s.pk,

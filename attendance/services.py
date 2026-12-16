@@ -74,12 +74,12 @@ def apply_worklog_sideeffect(record, prev_machine_id, user):
     if not is_working:
         return
 
-    # 3. Need both machine AND non-empty work_details to write a WorkLog.
-    #    Machine alone → structured link is preserved on the AttendanceRecord
-    #    for future reporting, but no WorkLog is created yet. The client
-    #    surfaces a UX hint prompting the admin to fill work details.
+    # 3. Machine alone is enough to upsert the WorkLog (2026-12 — the
+    #    Attendance Register no longer collects Work Details inline). An
+    #    empty work_details is written only when the WorkLog is created
+    #    fresh; on an existing WorkLog the saved value is never blanked.
     work_details = (record.work_details or '').strip()
-    if not new_machine_id or not work_details:
+    if not new_machine_id:
         return
 
     # 4. Upsert the WorkLog. select_related so machine.site.name resolves
@@ -117,14 +117,17 @@ def apply_worklog_sideeffect(record, prev_machine_id, user):
 
         if not getattr(wl, 'locked', False):
             # Respect prior work_details written by the Projects admin —
-            # only fill when currently empty. Never touch TMP / site / remarks
-            # / locked / created_by.
-            if not (wl.work_details or '').strip():
+            # only fill when currently empty AND the attendance row carries
+            # a non-blank value. An empty attendance work_details never
+            # blanks a saved WorkLog note.
+            if work_details and not (wl.work_details or '').strip():
                 wl.work_details = work_details
                 wl.save(update_fields=['work_details', 'updated_at'])
 
-    # 5. Best-effort suggestion bump — swallows exceptions.
-    bump_work_detail_suggestion(admin_id, work_details, user)
+    # 5. Best-effort suggestion bump — only when the attendance row carries
+    #    a real work_details value; blanks don't deserve a suggestion row.
+    if work_details:
+        bump_work_detail_suggestion(admin_id, work_details, user)
 
 
 def cleanup_worklog_on_delete(admin_id, date, machine_id, employee):

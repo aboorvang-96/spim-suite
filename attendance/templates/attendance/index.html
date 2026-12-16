@@ -504,12 +504,10 @@
                                     <input type="checkbox" id="headerCheck" onchange="toggleSelectAll(this)" aria-label="Select all">
                                 </th>
                                 <th style="width:180px;">Emp ID / Name</th>
-                                <th style="width:180px;">Client / Site</th>
-                                <th style="width:140px;">Machine</th>
-                                <th style="width:160px;">Work Details</th>
-                                <th style="width:130px;">Date</th>
+                                <th style="width:220px;">Site</th>
+                                <th style="width:180px;">Machine</th>
                                 <th style="width:110px;">Status</th>
-                                <th style="width:140px;">Remarks</th>
+                                <th style="width:180px;">Remarks</th>
                             </tr>
                         </thead>
                         <tbody id="bulkAttBody"></tbody>
@@ -1265,7 +1263,7 @@ function loadBulkAttendanceTable() {
         const htr = document.createElement('tr');
         htr.className = 'att-group-header';
         htr.innerHTML =
-            '<td colspan="8" style="background:#e2e8f0;color:#0f172a;font-weight:800;'
+            '<td colspan="6" style="background:#e2e8f0;color:#0f172a;font-weight:800;'
             + 'letter-spacing:0.02em;text-transform:uppercase;font-size:0.78rem;'
             + 'padding:0.5rem 0.9rem;">' + escHtml(label) + '</td>';
         tbody.appendChild(htr);
@@ -1296,7 +1294,7 @@ function loadBulkAttendanceTable() {
             <td>
                 <div class="ac-wrap" data-role="clientsite">
                     <input type="text" class="row-clientsite form-input ac-input"
-                        placeholder="Client / Site…" autocomplete="off"
+                        placeholder="Site…" autocomplete="off"
                         oninput="onClientSiteInput(this)"
                         onfocus="onClientSiteInput(this)"
                         onkeydown="onAcKey(event, this)"
@@ -1304,6 +1302,7 @@ function loadBulkAttendanceTable() {
                     <input type="hidden" class="row-client-id" value="">
                     <input type="hidden" class="row-site-id" value="">
                     <div class="ac-panel" style="display:none;"></div>
+                    <div class="row-site-warning" style="display:none; margin-top:4px; padding:.3rem .5rem; background:#fef3c7; border:1px solid #fde68a; border-radius:4px; font-size:.68rem; color:#92400e;"></div>
                 </div>
             </td>
             <td>
@@ -1317,21 +1316,6 @@ function loadBulkAttendanceTable() {
                     <input type="hidden" class="row-machine-id" value="">
                     <div class="ac-panel" style="display:none;"></div>
                 </div>
-            </td>
-            <td>
-                <div class="ac-wrap" data-role="workdetails">
-                    <input type="text" class="row-workdetails form-input ac-input"
-                        placeholder="Work details…" autocomplete="off"
-                        oninput="onWorkDetailsInput(this)"
-                        onfocus="onWorkDetailsInput(this)"
-                        onkeydown="onAcKey(event, this)"
-                        onblur="onAcBlur(this)">
-                    <div class="ac-panel" style="display:none;"></div>
-                    <div class="ac-hint" style="display:none;">Add work details to create a Work Log entry.</div>
-                </div>
-            </td>
-            <td>
-                <input type="date" class="row-date form-input" value="${date}" max="{{ today_ist_iso }}">
             </td>
             <td>
                 <select class="row-status form-select">
@@ -1364,11 +1348,9 @@ function loadBulkAttendanceTable() {
 }
 
 function syncRowDates() {
-    const date = document.getElementById('attDate').value;
-    if (!date) return;
-    // Set all row dates — JS assignment works even on disabled inputs
-    document.querySelectorAll('#bulkAttBody .row-date').forEach(inp => { inp.value = date; });
-    // Reset edit mode and re-evaluate locks for the new date
+    // Per-row Date column removed — rows always use the top-of-page picker.
+    // Reset edit mode and re-evaluate locks so the marked/locked state
+    // reflects the newly-selected date.
     editAttendanceMode = false;
     _syncEditModeBtn();
     applyAttendanceLocks();
@@ -1646,10 +1628,17 @@ async function createMachineForRow(itemEl, name, siteId) {
     }
 }
 
-/* ── Client / Site autocomplete (Mod 2, 2026-07) ────────────────────────── */
+/* ── Site autocomplete (renamed from Client/Site, 2026-12) ──────────────────
+   Lists only sites already saved in Projects (projects.Site), tenant-scoped.
+   The label is the site name alone; when two sites share a name, the client
+   is appended in brackets ("Yard A (Acme)") for those entries only. Free
+   text that matches no saved site does NOT auto-create — a row-level
+   warning is shown instead and saveBulkAttendance refuses to submit it. */
 function onClientSiteInput(input) {
     // Typing invalidates the previously picked ids until a suggestion is
-    // committed — matches the Machine autocomplete convention.
+    // committed — matches the Machine autocomplete convention. Any stale
+    // "site not saved" warning clears here and is re-raised on blur/save
+    // if the text still fails to resolve.
     const wrap = input.closest('.ac-wrap');
     if (wrap) {
         const cH = wrap.querySelector('.row-client-id');
@@ -1657,6 +1646,7 @@ function onClientSiteInput(input) {
         if (cH) cH.value = '';
         if (sH) sH.value = '';
     }
+    _clearSiteWarning(input.closest('tr'));
     if (_acDebounce.has(input)) clearTimeout(_acDebounce.get(input));
     _acDebounce.set(input, setTimeout(async () => {
         const q = input.value.trim();
@@ -1670,12 +1660,7 @@ function onClientSiteInput(input) {
         let html = items.map(it =>
             `<div class="ac-item" onmousedown="pickClientSite(this, ${it.client_id}, ${it.site_id}, '${escAttr(it.label)}')">${escHtml(it.label)}</div>`
         ).join('');
-
-        const exact = items.some(it => it.label.toLowerCase() === q.toLowerCase());
-        if (IS_ADMIN && q && !exact) {
-            html += `<div class="ac-item ac-add" onmousedown="openAddClientSiteInline(this, '${escAttr(q)}')">+ Add "${escHtml(q)}" as new Client/Site</div>`;
-        }
-        if (!html) html = `<div class="ac-empty">No matches.</div>`;
+        if (!html) html = `<div class="ac-empty">No saved sites match. Add one in Projects first.</div>`;
         _acShowPanel(input, html);
     }, 200));
 }
@@ -1689,6 +1674,7 @@ function pickClientSite(itemEl, clientId, siteId, label) {
     if (cH) cH.value = String(clientId);
     if (sH) sH.value = String(siteId);
     _acHidePanel(input);
+    _clearSiteWarning(input.closest('tr'));
 
     // If a machine is already picked and it doesn't match the new site,
     // clear it — user should reselect from the site's machine list. A
@@ -1698,9 +1684,6 @@ function pickClientSite(itemEl, clientId, siteId, label) {
     const mHidden   = tr?.querySelector('.row-machine-id');
     const machineId = parseInt(mHidden?.value) || null;
     if (machineId) {
-        // Ask the server whether this machine belongs to the newly-picked
-        // site — using the same suggest endpoint with site_id filter and
-        // an exact-name query keeps this to one round trip.
         fetch(`/attendance/machines/suggest/?q=${encodeURIComponent(mInput.value.trim())}&site_id=${siteId}`,
             { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
             .then(r => r.json())
@@ -1711,7 +1694,6 @@ function pickClientSite(itemEl, clientId, siteId, label) {
                     if (mHidden) mHidden.value = '';
                     _clearMachineSiteConflict(tr);
                     _showMachineClearedHint(tr);
-                    refreshMachineHint(tr);
                 }
             }).catch(() => {});
     } else {
@@ -1720,18 +1702,41 @@ function pickClientSite(itemEl, clientId, siteId, label) {
 }
 
 function onClientSiteBlur(input) {
-    // Free text without a pick would be a lie — the hidden ids are empty.
-    // Snap back to the committed label (rebuilt from ids), or clear.
+    // Free text without a pick means "not in Projects". Keep what the user
+    // typed on screen and raise an inline warning rather than silently
+    // dropping it — saveBulkAttendance refuses rows in this state.
     setTimeout(() => {
         _acHidePanel(input);
         const wrap = input.closest('.ac-wrap');
         const cH   = wrap?.querySelector('.row-client-id');
         const sH   = wrap?.querySelector('.row-site-id');
+        const tr   = input.closest('tr');
         if (!(parseInt(cH?.value)) || !(parseInt(sH?.value))) {
-            // No id → clear the input so the display doesn't imply a link.
-            if (input.value.trim()) input.value = '';
+            if (input.value.trim()) {
+                _showSiteWarning(tr, 'This site is not in Projects. Pick one from the list, or add it first.');
+            } else {
+                _clearSiteWarning(tr);
+            }
+        } else {
+            _clearSiteWarning(tr);
         }
     }, 180);
+}
+
+function _showSiteWarning(tr, msg) {
+    if (!tr) return;
+    const el = tr.querySelector('.row-site-warning');
+    if (!el) return;
+    el.textContent = msg;
+    el.style.display = 'block';
+}
+
+function _clearSiteWarning(tr) {
+    if (!tr) return;
+    const el = tr.querySelector('.row-site-warning');
+    if (!el) return;
+    el.textContent = '';
+    el.style.display = 'none';
 }
 
 function _showMachineClearedHint(tr) {
@@ -1977,11 +1982,10 @@ function toggleEditAttendanceMode() {
 
 function applyAttendanceLocks() {
     const attendance = loadAttendance();
+    var rowDate = document.getElementById('attDate').value || '';
     document.querySelectorAll('#bulkAttBody tr').forEach(function(tr) {
         var empId   = tr.dataset.empId  || '';
         var empPk   = tr.dataset.empPk  || '';
-        var dateEl  = tr.querySelector('.row-date');
-        var rowDate = dateEl ? dateEl.value : '';
         if (!rowDate) { unlockRow(tr); return; }
         var existing = attendance.find(function(a) {
             if (a.date !== rowDate) return false;
@@ -1998,29 +2002,25 @@ function applyAttendanceLocks() {
             return false;
         });
         if (existing) {
-            // Prefill Machine + Work Details from the persisted record so
-            // a page reload / cycle switch preserves what was saved. Kept
-            // in a separate step from lockRow because both locked and
-            // editable rows want the prefill (edit mode shows the saved
-            // value the admin might tweak).
+            // Prefill Machine from the persisted record so a page reload /
+            // cycle switch preserves what was saved. Work Details is no
+            // longer rendered in the table; the saved value stays on the
+            // AttendanceRecord and is preserved by the save endpoint when
+            // this page omits the key.
             var mInput  = tr.querySelector('.row-machine');
             var mHidden = tr.querySelector('.row-machine-id');
-            var wdInput = tr.querySelector('.row-workdetails');
             if (mInput)  mInput.value  = existing.machineName || '';
             if (mHidden) mHidden.value = existing.machineId   || '';
-            if (wdInput) wdInput.value = existing.workDetails || '';
-            // Client/Site (2026-07): hydrate the label + hidden ids from
-            // the persisted record. Fall back to the legacy `site` string
-            // for rows saved before the Client/Site column existed — that
-            // gives the admin a visible label to react to without pretending
-            // the hidden ids are known.
+            // Site column (2026-12 — renamed from Client/Site): hydrate the
+            // label + hidden ids from the persisted record. Fall back to the
+            // legacy `site` string for rows saved before the FK existed.
             var csInput = tr.querySelector('.row-clientsite');
             var cHidden = tr.querySelector('.row-client-id');
             var sHidden = tr.querySelector('.row-site-id');
             if (csInput) csInput.value = existing.clientSiteLabel || existing.site || '';
             if (cHidden) cHidden.value = existing.clientId ? String(existing.clientId) : '';
             if (sHidden) sHidden.value = existing.siteId   ? String(existing.siteId)   : '';
-            refreshMachineHint(tr);
+            _clearSiteWarning(tr);
         }
         if (existing && !editAttendanceMode) {
             lockRow(tr, existing.status);
@@ -2055,7 +2055,7 @@ function lockRow(tr, status) {
         badge.style.display = 'inline-block';
     }
     tr.querySelectorAll(
-        'input.row-clientsite, select.row-site, select.row-locsite, input.row-machine, input.row-workdetails, input.row-date, textarea.row-remarks'
+        'input.row-clientsite, select.row-site, select.row-locsite, input.row-machine, textarea.row-remarks'
     ).forEach(function(el) { el.disabled = true; });
 }
 
@@ -2068,7 +2068,7 @@ function unlockRow(tr) {
     if (sel) sel.style.display = '';
     if (badge) badge.style.display = 'none';
     tr.querySelectorAll(
-        'input.row-clientsite, select.row-site, select.row-locsite, input.row-machine, input.row-workdetails, input.row-date, textarea.row-remarks'
+        'input.row-clientsite, select.row-site, select.row-locsite, input.row-machine, textarea.row-remarks'
     ).forEach(function(el) { el.disabled = false; });
 }
 
@@ -2173,28 +2173,44 @@ function saveBulkAttendance() {
     const rows = [...document.querySelectorAll('#bulkAttBody tr')].filter(tr => tr.querySelector('.rowCheck')?.checked);
     if (rows.length === 0) { showAlert('attAlert', 'No rows selected to save', 'error'); return; }
 
+    // Per-row Date column removed — the top-of-page picker drives every save.
+    const pageDate = document.getElementById('attDate').value || '';
+    if (!pageDate) { showAlert('attAlert', 'Pick a date at the top of the page before saving.', 'error'); return; }
+
+    // Guard: free text in the Site box that didn't resolve to a saved site
+    // must not silently drop; warn and bail so the admin fixes it.
+    var unresolvedSite = false;
+    rows.forEach(function(tr) {
+        var label = (tr.querySelector('.row-clientsite')?.value || '').trim();
+        var sid   = parseInt(tr.querySelector('.row-site-id')?.value) || null;
+        if (label && !sid) {
+            _showSiteWarning(tr, 'This site is not in Projects. Pick one from the list, or add it first.');
+            unresolvedSite = true;
+        } else {
+            _clearSiteWarning(tr);
+        }
+    });
+    if (unresolvedSite) {
+        showAlert('attAlert', 'One or more rows have a site that is not saved in Projects. Fix them and try again.', 'error');
+        return;
+    }
+
     const localRecords = [];
 
     rows.forEach(tr => {
-        // Mod 2 (2026-07): the SITE column is now a Client/Site autocomplete
-        // (`.row-clientsite` + hidden `.row-client-id` / `.row-site-id`).
-        // The visible label is stored on the local record and the site name
-        // is derived from the label's "Client / Site" split so mobile/HR
-        // consumers still see a coherent site string.
+        // Site column (2026-12 — renamed from Client/Site): `.row-clientsite`
+        // + hidden `.row-client-id` / `.row-site-id`. Only id-resolved picks
+        // reach this point (unresolved free text was blocked above).
         const clientSiteLabel = (tr.querySelector('.row-clientsite')?.value || '').trim();
         const clientId = parseInt(tr.querySelector('.row-client-id')?.value) || null;
         const siteId   = parseInt(tr.querySelector('.row-site-id')?.value)   || null;
-        const site = (() => {
-            if (!clientSiteLabel) return '';
-            const parts = clientSiteLabel.split('/');
-            return (parts[1] || parts[0] || '').trim();
-        })();
+        // The visible label is site-only (or "name (Client)" for disambiguated
+        // duplicates). Strip any trailing " (…)" before caching the site name.
+        const site = clientSiteLabel ? clientSiteLabel.replace(/\s*\([^)]*\)\s*$/, '').trim() : '';
         const mainLocation = '';
-        // New (2026-07): Machine FK + Work Details replace the Working Site dropdown.
         const machineName = (tr.querySelector('.row-machine')?.value || '').trim();
         const machineId   = parseInt(tr.querySelector('.row-machine-id')?.value) || null;
-        const workDetails = (tr.querySelector('.row-workdetails')?.value || '').trim();
-        const date   = tr.querySelector('.row-date').value;
+        const date   = pageDate;
         const status = tr.querySelector('.row-status').value;
         const remarks = tr.querySelector('.row-remarks').value.trim();
 
@@ -2213,7 +2229,6 @@ function saveBulkAttendance() {
             site:         site || '',
             machineId:    machineId,
             machineName:  machineName,
-            workDetails:  workDetails,
             clientId:        clientId,
             siteId:          siteId,
             clientSiteLabel: clientSiteLabel,
@@ -2225,31 +2240,21 @@ function saveBulkAttendance() {
         localRecords.push(newRecord);
     });
 
-    /* Sync newly saved records to DB so other linked admins can see them.
-       `pk` is sent alongside `empId` so the server can resolve employees
-       with a blank employee_id via the PK fallback (fixes the silent-drop
-       that caused admin marks to vanish after a hard refresh).
-       Mod 1: site / workingSite are now part of the payload so the Suite
-       registry's new Site column survives a round-trip through the DB. */
+    /* Sync to DB so other linked admins can see the writes. `pk` ships
+       alongside `empId` so the server can resolve employees with a blank
+       employee_id via the PK fallback. workDetails is intentionally OMITTED
+       from the payload so the backend's "presence = authoritative" rule
+       leaves any existing work_details on the record untouched. */
     var serverRecords = [];
     rows.forEach(tr => {
-        var d = tr.querySelector('.row-date').value;
+        var d = pageDate;
         var s = tr.querySelector('.row-status').value;
         if (!d || !s) return;
-        // Mod 2 (2026-07): Client/Site autocomplete replaces the SITE
-        // dropdown. Hidden ids are the authoritative link; the legacy
-        // `site` CharField is still populated with the site name so
-        // mobile/HR consumers keep seeing the string they always saw.
         var csLabel = (tr.querySelector('.row-clientsite')?.value || '').trim();
         var cId     = parseInt(tr.querySelector('.row-client-id')?.value) || null;
         var sId     = parseInt(tr.querySelector('.row-site-id')?.value)   || null;
-        var siteOut = '';
-        if (csLabel) {
-            var parts = csLabel.split('/');
-            siteOut = (parts[1] || parts[0] || '').trim();
-        }
+        var siteOut = csLabel ? csLabel.replace(/\s*\([^)]*\)\s*$/, '').trim() : '';
         var mId   = parseInt(tr.querySelector('.row-machine-id')?.value) || null;
-        var wdOut = (tr.querySelector('.row-workdetails')?.value || '').trim();
         serverRecords.push({
             empId:       tr.dataset.empId,
             pk:          tr.dataset.empPk || '',
@@ -2259,7 +2264,6 @@ function saveBulkAttendance() {
             clientId:    cId,
             siteId:      sId,
             machineId:   mId,
-            workDetails: wdOut,
             remarks:     tr.querySelector('.row-remarks').value.trim(),
         });
     });
