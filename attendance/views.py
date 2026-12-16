@@ -105,6 +105,13 @@ def index(request):
         Site.objects.filter(admin_id=admin_id, is_active=True)
         .values('id', 'name', 'client_id').order_by('name')
     )
+    # Tenant-scoped machines for the Summary tab's Site/Machine filters.
+    # Returned flat so the Summary tab can disambiguate shared names by
+    # appending the parent site in brackets on the client side.
+    project_machines = list(
+        MachineLocation.objects.filter(admin_id=admin_id)
+        .values('id', 'name', 'site_id').order_by('name')
+    )
 
     context = {
         'employees_json': json.dumps(emp_list),
@@ -112,8 +119,9 @@ def index(request):
         # autocomplete hides for non-admins. The authoritative check still
         # lives on /projects/machines/add/ via @admin_required.
         'is_admin':       bool(getattr(request.user, 'is_admin', False)),
-        'project_clients_json': json.dumps(project_clients),
-        'project_sites_json':   json.dumps(project_sites),
+        'project_clients_json':  json.dumps(project_clients),
+        'project_sites_json':    json.dumps(project_sites),
+        'project_machines_json': json.dumps(project_machines),
         # Shared site list (finance.services.site_cards) for the bulk-entry
         # "All Locations/Sites" filter; "(No Site)" is appended client-side
         # with the shared sentinel value.

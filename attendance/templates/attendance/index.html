@@ -541,12 +541,20 @@
                     <input type="date" id="sumToDate" class="form-input w-full" max="{{ today_ist_iso }}" onchange="generateSummary()">
                 </div>
                 <div class="fg">
-                    <label for="sumEmpId">Employee ID</label>
-                    <input type="text" id="sumEmpId" class="form-input w-full" placeholder="e.g. SPIM001" oninput="generateSummary()">
-                </div>
-                <div class="fg">
                     <label for="sumEmpName">Employee Name</label>
                     <input type="text" id="sumEmpName" class="form-input w-full" placeholder="Search name…" oninput="generateSummary()">
+                </div>
+                <div class="fg">
+                    <label for="sumSite">Site</label>
+                    <select id="sumSite" class="form-select w-full" onchange="onSumSiteChange()">
+                        <option value="">All Sites</option>
+                    </select>
+                </div>
+                <div class="fg">
+                    <label for="sumMachine">Machine</label>
+                    <select id="sumMachine" class="form-select w-full" onchange="onSumMachineChange()">
+                        <option value="">All Machines</option>
+                    </select>
                 </div>
                 <div style="display:flex; align-items:flex-end;">
                     <button type="button" class="btn btn-secondary btn-sm" onclick="clearSummaryFilters()">Clear</button>
@@ -1052,6 +1060,8 @@ function switchTab(tabName, el) {
         // Summary falls back to the dropdown's selected cycle via
         // _renderSummary's blank-fallback so data still renders.
         buildRegisterCycleOptions();
+        populateSummarySiteDropdown();
+        populateSummaryMachineDropdown();
         generateSummary();
     }
 }
@@ -1422,8 +1432,9 @@ function handleSiteChange(sel) {
 const IS_ADMIN = {{ is_admin|yesno:'true,false' }};
 // Projects-module registry embedded at render (read-only) — feeds the
 // Add-Machine modal's site dropdown, grouped by client.
-const PROJECT_CLIENTS = {{ project_clients_json|safe }};
-const PROJECT_SITES   = {{ project_sites_json|safe }};
+const PROJECT_CLIENTS  = {{ project_clients_json|safe }};
+const PROJECT_SITES    = {{ project_sites_json|safe }};
+const PROJECT_MACHINES = {{ project_machines_json|safe }};
 const _acDebounce = new WeakMap();   // input el → timeout id
 let   _acActiveInput = null;         // input whose panel is open
 let   _acActiveIndex = -1;
@@ -2552,6 +2563,137 @@ function ensureServerDataFetched(fromDate, toDate, cb) {
 }
 
 /* ═══════════════════════════════════════════════
+   SUMMARY — Site + Machine filters (2026-12)
+   Both dropdowns are populated from the tenant-scoped PROJECT_SITES /
+   PROJECT_MACHINES embedded at page render. Duplicate site names get
+   their client appended in brackets; duplicate machine names get their
+   site appended in brackets. Choosing a site narrows the machine list;
+   choosing a machine sets its site.
+═══════════════════════════════════════════════ */
+function _siteParentName(s) {
+    const c = PROJECT_CLIENTS.find(x => x.id === s.client_id);
+    return c ? c.name : '';
+}
+function _siteLabel(s, dupNames) {
+    const parent = _siteParentName(s);
+    return (dupNames.has(s.name) && parent) ? `${s.name} (${parent})` : s.name;
+}
+function _machineParentSiteName(m) {
+    const s = PROJECT_SITES.find(x => x.id === m.site_id);
+    return s ? s.name : '';
+}
+function _machineLabel(m, dupNames) {
+    const parent = _machineParentSiteName(m);
+    return (dupNames.has(m.name) && parent) ? `${m.name} (${parent})` : m.name;
+}
+
+function populateSummarySiteDropdown() {
+    const sel = document.getElementById('sumSite');
+    if (!sel) return;
+    const counts = {};
+    PROJECT_SITES.forEach(s => { counts[s.name] = (counts[s.name] || 0) + 1; });
+    const dupNames = new Set(Object.keys(counts).filter(n => counts[n] > 1));
+    const prev = sel.value;
+    let html = '<option value="">All Sites</option>';
+    PROJECT_SITES.slice().sort((a, b) => a.name.localeCompare(b.name)).forEach(s => {
+        html += `<option value="${s.id}">${escHtml(_siteLabel(s, dupNames))}</option>`;
+    });
+    sel.innerHTML = html;
+    if (prev && PROJECT_SITES.some(s => String(s.id) === prev)) sel.value = prev;
+}
+
+function populateSummaryMachineDropdown() {
+    const sel = document.getElementById('sumMachine');
+    if (!sel) return;
+    const siteFilter = parseInt(document.getElementById('sumSite').value) || null;
+    const pool = siteFilter
+        ? PROJECT_MACHINES.filter(m => m.site_id === siteFilter)
+        : PROJECT_MACHINES.slice();
+    const counts = {};
+    pool.forEach(m => { counts[m.name] = (counts[m.name] || 0) + 1; });
+    const dupNames = new Set(Object.keys(counts).filter(n => counts[n] > 1));
+    const prev = sel.value;
+    let html = '<option value="">All Machines</option>';
+    pool.sort((a, b) => a.name.localeCompare(b.name)).forEach(m => {
+        html += `<option value="${m.id}">${escHtml(_machineLabel(m, dupNames))}</option>`;
+    });
+    sel.innerHTML = html;
+    if (prev && pool.some(m => String(m.id) === prev)) sel.value = prev;
+    else sel.value = '';
+}
+
+function onSumSiteChange() {
+    populateSummaryMachineDropdown();
+    generateSummary();
+}
+function onSumMachineChange() {
+    // Picking a machine auto-sets its site so the two dropdowns stay in
+    // sync. Rebuilding the machine list after the site change would
+    // normally clear the pick — refill the site, then rebuild the machine
+    // pool scoped to that site, and restore the just-picked machine.
+    const mSel = document.getElementById('sumMachine');
+    const picked = parseInt(mSel.value) || null;
+    if (picked) {
+        const m = PROJECT_MACHINES.find(x => x.id === picked);
+        if (m && m.site_id) {
+            document.getElementById('sumSite').value = String(m.site_id);
+            populateSummaryMachineDropdown();
+            mSel.value = String(picked);
+        }
+    }
+    generateSummary();
+}
+
+/* Filter helpers consumed by _renderSummary, openDateDetail and the two
+   register downloads. The chosen Site/Machine is matched against the
+   attendance record's OWN site_ref / machine (where the person worked
+   that day). A record with a machine but no site_ref is treated as
+   belonging to the machine's site so the filter still catches it. */
+function _getSumSiteFilter()    { return parseInt(document.getElementById('sumSite')?.value)    || null; }
+function _getSumMachineFilter() { return parseInt(document.getElementById('sumMachine')?.value) || null; }
+
+function _recordMatchesSiteMachine(r, siteId, machineId) {
+    if (machineId) {
+        if ((r.machineId || null) !== machineId) return false;
+    }
+    if (siteId) {
+        if ((r.siteId || null) === siteId) return true;
+        // No site_ref on the record → fall back to the machine's site.
+        if (!r.siteId && r.machineId) {
+            const m = PROJECT_MACHINES.find(x => x.id === r.machineId);
+            if (m && m.site_id === siteId) return true;
+            return false;
+        }
+        return (r.siteId || null) === siteId;
+    }
+    return true;
+}
+
+function _selectedSiteLabel() {
+    const id = _getSumSiteFilter();
+    if (!id) return '';
+    const s = PROJECT_SITES.find(x => x.id === id);
+    if (!s) return '';
+    const counts = {};
+    PROJECT_SITES.forEach(x => { counts[x.name] = (counts[x.name] || 0) + 1; });
+    const dup = new Set(Object.keys(counts).filter(n => counts[n] > 1));
+    return _siteLabel(s, dup);
+}
+function _selectedMachineLabel() {
+    const id = _getSumMachineFilter();
+    if (!id) return '';
+    const m = PROJECT_MACHINES.find(x => x.id === id);
+    if (!m) return '';
+    const counts = {};
+    PROJECT_MACHINES.forEach(x => { counts[x.name] = (counts[x.name] || 0) + 1; });
+    const dup = new Set(Object.keys(counts).filter(n => counts[n] > 1));
+    return _machineLabel(m, dup);
+}
+function _slugForFile(s) {
+    return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+/* ═══════════════════════════════════════════════
    SUMMARY (Task 6) — Daily table: Date | Present | No Week Off | Leave | Holiday | Half Day
 ═══════════════════════════════════════════════ */
 function generateSummary() {
@@ -2575,8 +2717,9 @@ function generateSummary() {
 function _renderSummary() {
     let from      = document.getElementById('sumFromDate').value;
     let to        = document.getElementById('sumToDate').value;
-    const empId   = (document.getElementById('sumEmpId')   ? document.getElementById('sumEmpId').value.trim()   : '').toLowerCase();
     const empName = (document.getElementById('sumEmpName') ? document.getElementById('sumEmpName').value.trim() : '').toLowerCase();
+    const siteF   = _getSumSiteFilter();
+    const machF   = _getSumMachineFilter();
     let records   = loadAttendance();
 
     // Blank From/To → fall back to the cycle currently selected in the
@@ -2597,8 +2740,10 @@ function _renderSummary() {
     // Never show future dates — the backend auto-fills upcoming Sundays as
     // Holiday records but they must not appear in the summary until the date arrives.
     records = records.filter(r => r.date <= todayStr());
-    if (empId)   records = records.filter(r => (r.empId   || '').toLowerCase().includes(empId));
     if (empName) records = records.filter(r => (r.empName || '').toLowerCase().includes(empName));
+    if (siteF || machF) {
+        records = records.filter(r => _recordMatchesSiteMachine(r, siteF, machF));
+    }
 
     const tbody  = document.getElementById('summaryBody');
     const noData = document.getElementById('noSummary');
@@ -2644,17 +2789,17 @@ function _renderSummary() {
 }
 
 function clearSummaryFilters() {
-    // Clear applies to the filter section only:
-    //   Employee ID, Employee Name, From Date, To Date.
-    // The Attendance Cycle dropdown and any persisted cycle selection
-    // are intentionally left untouched. With From/To blank, the Summary
-    // falls back through _renderSummary's blank-fallback to the cycle
-    // currently selected in the dropdown, so the table keeps rendering
-    // the right window.
+    // Clear applies to the filter section only. The Attendance Cycle
+    // dropdown and any persisted cycle selection are intentionally left
+    // untouched. With From/To blank, the Summary falls back through
+    // _renderSummary's blank-fallback to the cycle currently selected
+    // in the dropdown, so the table keeps rendering the right window.
     const fd = document.getElementById('sumFromDate'); if (fd) fd.value = '';
     const td = document.getElementById('sumToDate');   if (td) td.value = '';
-    const ei = document.getElementById('sumEmpId');    if (ei) ei.value = '';
     const en = document.getElementById('sumEmpName');  if (en) en.value = '';
+    const ss = document.getElementById('sumSite');     if (ss) ss.value = '';
+    const sm = document.getElementById('sumMachine');  if (sm) sm.value = '';
+    populateSummaryMachineDropdown();
     generateSummary();
 }
 
@@ -3256,7 +3401,14 @@ function openDateDetail(dateStr) {
     const fmt = dateStr.split('-').reverse().join('/');
     document.getElementById('ddTitle').textContent = 'Attendance — ' + fmt;
 
-    const records = loadAttendance().filter(r => r.date === dateStr);
+    // Apply the Summary tab's Site/Machine filters to the drill-down too,
+    // so clicking a date in a filtered summary shows only matching rows.
+    const siteF = _getSumSiteFilter();
+    const machF = _getSumMachineFilter();
+    let records = loadAttendance().filter(r => r.date === dateStr);
+    if (siteF || machF) {
+        records = records.filter(r => _recordMatchesSiteMachine(r, siteF, machF));
+    }
     const body    = document.getElementById('ddBody');
 
     if (records.length === 0) {
@@ -3453,39 +3605,87 @@ function onRegisterCycleChange() {
     generateSummary();
 }
 
-function _buildRegisterMatrix(cycle) {
+function _buildRegisterMatrix(cycle, opts) {
+    // opts.siteId / opts.machineId (both optional). When either is set,
+    // the matrix is NARROWED per spec: only employees with at least one
+    // matching record remain, only dates with at least one matching
+    // record remain (in chronological order), untouched cells are left
+    // blank, and the six total columns count ONLY matching records.
+    // With no filters the output stays byte-identical to the unfiltered
+    // version so the "no Site and no Machine" download is unchanged.
+    const siteId    = (opts && opts.siteId)    || null;
+    const machineId = (opts && opts.machineId) || null;
+    const filtered  = !!(siteId || machineId);
+    // When filters are on, the Attendance Register cycle dropdown picks
+    // the date window; From/To on the Summary filter block also narrows
+    // the window so the admin can zoom in on a shorter range for the
+    // download.
+    const fromOverride = document.getElementById('sumFromDate')?.value || '';
+    const toOverride   = document.getElementById('sumToDate')?.value   || '';
+    const fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
+    const toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
+
     const employees = loadEmployees();
-    const records = loadAttendance().filter(r =>
-        r.date >= cycle.start && r.date <= cycle.end
-    );
+    let records = loadAttendance().filter(r => r.date >= fromDate && r.date <= toDate);
+    if (filtered) {
+        records = records.filter(r => _recordMatchesSiteMachine(r, siteId, machineId));
+    }
     // Index attendance rows by (empId or empPk fallback) → { date: status }.
     const recMap = {};
+    const empKeysWithMatch = new Set();
+    const datesWithMatch   = new Set();
     records.forEach(r => {
         const key = (r.empId && String(r.empId)) || String(r.empPk || '');
         if (!key) return;
         if (!recMap[key]) recMap[key] = {};
         recMap[key][r.date] = r.status;
+        empKeysWithMatch.add(key);
+        datesWithMatch.add(r.date);
     });
 
-    // Enumerate every date in the cycle window as { iso, dom }.
+    // Enumerate dates.
     const dates = [];
-    let cur = new Date(cycle.start + 'T00:00:00');
-    const end = new Date(cycle.end + 'T00:00:00');
-    while (cur <= end) {
-        dates.push({ iso: dateToStr(cur), dom: cur.getDate() });
-        cur.setDate(cur.getDate() + 1);
+    if (filtered) {
+        // Only dates that have at least one matching record, chronological.
+        [...datesWithMatch].sort().forEach(iso => {
+            const d = new Date(iso + 'T00:00:00');
+            dates.push({ iso: iso, dom: d.getDate(), month: d.getMonth() + 1 });
+        });
+    } else {
+        let cur = new Date(fromDate + 'T00:00:00');
+        const end = new Date(toDate + 'T00:00:00');
+        while (cur <= end) {
+            dates.push({ iso: dateToStr(cur), dom: cur.getDate(), month: cur.getMonth() + 1 });
+            cur.setDate(cur.getDate() + 1);
+        }
     }
 
-    const rows = employees.map(emp => {
+    // Decide header format for the date columns. When the range crosses
+    // months and filters are on, show "DD/MM" so Mar 3 and Apr 3 don't
+    // collapse to the same label.
+    const monthsSpan = new Set(dates.map(d => d.month)).size;
+    const showMonth  = filtered && monthsSpan > 1;
+    dates.forEach(d => { d.label = showMonth ? (String(d.dom).padStart(2, '0') + '/' + String(d.month).padStart(2, '0')) : String(d.dom); });
+
+    // Choose the employee pool. With filters on, only employees with at
+    // least one matching record survive; otherwise the whole roster.
+    const empPool = filtered
+        ? employees.filter(e => empKeysWithMatch.has((e.id && String(e.id)) || String(e.pk || '')))
+        : employees;
+
+    const rows = empPool.map(emp => {
         const key = (emp.id && String(emp.id)) || String(emp.pk || '');
         const empMap = recMap[key] || {};
         // Status totals are counted straight from the raw status string so
         // the codes stay the single source of truth. Only the five
         // countable statuses are tallied; 'Sunday' is excluded because
         // the register's six total columns do not have a slot for it.
+        // When filters are on, cells are left blank for dates without a
+        // matching record (no auto "S" for Sunday).
         const totals = { Present: 0, 'No Week Off': 0, Leave: 0, Holiday: 0, 'Weekly Off': 0, 'Half Day': 0 };
         const cells = dates.map(d => {
-            const s = empMap[d.iso] || '';
+            const s = empMap[d.iso];
+            if (!s) return '';
             if (totals.hasOwnProperty(s)) totals[s]++;
             return REGISTER_STATUS_CODE[s] || '';
         });
@@ -3501,7 +3701,7 @@ function _buildRegisterMatrix(cycle) {
         };
     });
 
-    return { dates: dates, rows: rows };
+    return { dates: dates, rows: rows, filtered: filtered };
 }
 
 /* Guard against the initial page-load race — the DOMContentLoaded chain
@@ -3531,11 +3731,19 @@ function exportRegisterExcel() {
     // Guard the two prerequisites — employees list and cycle-window
     // attendance rows — before building the matrix. Nesting the two
     // existing helpers avoids duplicating any fetch logic.
+    const siteF = _getSumSiteFilter();
+    const machF = _getSumMachineFilter();
+    const siteLabel    = _selectedSiteLabel();
+    const machineLabel = _selectedMachineLabel();
     _ensureEmployeesLoaded(function() {
     ensureServerDataFetched(cycle.start, cycle.end, function() {
-        const matrix = _buildRegisterMatrix(cycle);
+        const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
+        if (matrix.filtered && (dates.length === 0 || matrix.rows.length === 0)) {
+            showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
+            return;
+        }
         // Six per-status total columns replace the old Remarks column.
         // Order is fixed by the spec and must match the PDF exactly.
         const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
@@ -3547,18 +3755,31 @@ function exportRegisterExcel() {
         // ── Title rows (span every column) ──
         const titleRow = ['MONTHLY ATTENDANCE REGISTER', ...padBlanks(lastColIdx)];
         const cycleRow = ['Attendance Cycle: ' + cycle.label, ...padBlanks(lastColIdx)];
+        // Optional filter line — added only when a Site or Machine is picked
+        // so the "no filters" download stays byte-identical to before.
+        const headerRows = [titleRow, cycleRow];
+        if (matrix.filtered) {
+            const parts = [];
+            if (siteLabel)    parts.push('Site: '    + siteLabel);
+            if (machineLabel) parts.push('Machine: ' + machineLabel);
+            headerRows.push([parts.join('  |  '), ...padBlanks(lastColIdx)]);
+        }
 
         // ── Two-row header per the register format ──
-        // Header row A: [EMP ID / EMP NAME, Attendance Dates (merged), <total headers>]
         const headerA = ['EMP ID / EMP NAME', 'Attendance Dates'];
         for (let i = 1; i < numDateCols; i++) headerA.push('');
         TOTAL_HEADERS.forEach(h => headerA.push(h));
-        // Header row B: ["", 26, 27, …, 25, "", "", "", "", "", ""]
         const headerB = [''];
-        dates.forEach(d => headerB.push(d.dom));
+        // Unfiltered: keep the integer day numbers the previous export
+        // emitted (so byte-identical to the pre-filter download).
+        dates.forEach(d => headerB.push(matrix.filtered ? d.label : d.dom));
         for (let i = 0; i < numTotalCols; i++) headerB.push('');
 
-        const aoa = [titleRow, cycleRow, headerA, headerB];
+        const aoa = [...headerRows, headerA, headerB];
+        // Header rows fall on indices 0..(headerRows.length-1); the two-row
+        // register header follows, so capture its start row for the merges.
+        const headA_r = headerRows.length;        // row index of headerA
+        const headB_r = headA_r + 1;              // row index of headerB
         matrix.rows.forEach(r => {
             aoa.push([
                 r.label,
@@ -3568,32 +3789,33 @@ function exportRegisterExcel() {
         });
 
         const ws = XLSX.utils.aoa_to_sheet(aoa);
-        // Cell merges — title rows + two-row register header:
-        //   Row 0 A:end → "MONTHLY ATTENDANCE REGISTER"
-        //   Row 1 A:end → "Attendance Cycle: <label>"
-        //   Rows 2..3 A → EMP ID / EMP NAME (merged vertically)
-        //   Row 2 B..last-date-col → "Attendance Dates"
-        //   Rows 2..3 for each total column (merged vertically)
-        const merges = [
-            { s: { r: 0, c: 0 }, e: { r: 0, c: lastColIdx } },
-            { s: { r: 1, c: 0 }, e: { r: 1, c: lastColIdx } },
-            { s: { r: 2, c: 0 }, e: { r: 3, c: 0 } },
-            { s: { r: 2, c: 1 }, e: { r: 2, c: numDateCols } }
-        ];
+        const merges = [];
+        headerRows.forEach((_, i) => merges.push({ s: { r: i, c: 0 }, e: { r: i, c: lastColIdx } }));
+        merges.push({ s: { r: headA_r, c: 0 }, e: { r: headB_r, c: 0 } });
+        merges.push({ s: { r: headA_r, c: 1 }, e: { r: headA_r, c: numDateCols } });
         for (let i = 0; i < numTotalCols; i++) {
             const c = firstTotalColIdx + i;
-            merges.push({ s: { r: 2, c: c }, e: { r: 3, c: c } });
+            merges.push({ s: { r: headA_r, c: c }, e: { r: headB_r, c: c } });
         }
         ws['!merges'] = merges;
-        // Column widths: label wide, date cells narrow, total cells readable.
+        // Column widths: label wide, date cells narrow (a touch wider when
+        // showing "DD/MM"), total cells readable.
+        const dateColW = matrix.filtered && dates.some(d => d.label.includes('/')) ? 7 : 5;
         const colWidths = [{ wch: 26 }];
-        for (let i = 0; i < numDateCols; i++) colWidths.push({ wch: 5 });
+        for (let i = 0; i < numDateCols; i++) colWidths.push({ wch: dateColW });
         for (let i = 0; i < numTotalCols; i++) colWidths.push({ wch: 10 });
         ws['!cols'] = colWidths;
 
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Register');
-        XLSX.writeFile(wb, 'attendance_register_' + cycle.start + '_to_' + cycle.end + '.xlsx');
+        // File name is unchanged when no filter is set; otherwise the site
+        // and machine slugs are appended so downloads don't collide.
+        let fname = 'attendance_register_' + cycle.start + '_to_' + cycle.end;
+        if (matrix.filtered) {
+            if (siteLabel)    fname += '_site_'    + _slugForFile(siteLabel);
+            if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
+        }
+        XLSX.writeFile(wb, fname + '.xlsx');
     });
     });
 }
@@ -3607,11 +3829,19 @@ function exportRegisterPDF() {
     if (!jspdfNs || !jspdfNs.jsPDF) return;
     const cycle = _selectedRegisterCycle();
     if (!cycle) return;
+    const siteF = _getSumSiteFilter();
+    const machF = _getSumMachineFilter();
+    const siteLabel    = _selectedSiteLabel();
+    const machineLabel = _selectedMachineLabel();
     _ensureEmployeesLoaded(function() {
     ensureServerDataFetched(cycle.start, cycle.end, function() {
-        const matrix = _buildRegisterMatrix(cycle);
+        const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
+        if (matrix.filtered && (dates.length === 0 || matrix.rows.length === 0)) {
+            showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
+            return;
+        }
 
         // A4 landscape in mm. Small symmetric side margins keep more of
         // the printable 297mm available for the table itself.
@@ -3643,7 +3873,10 @@ function exportRegisterPDF() {
             { content: 'Attendance Dates', colSpan: numDateCols, styles: { halign: 'center' } }
         ];
         TOTAL_HEADERS.forEach(h => headRowA.push({ content: h, rowSpan: 2, styles: { halign: 'center', valign: 'middle' } }));
-        const headRowB = dates.map(d => ({ content: String(d.dom), styles: { halign: 'center' } }));
+        const headRowB = dates.map(d => ({
+            content: matrix.filtered ? d.label : String(d.dom),
+            styles: { halign: 'center' }
+        }));
 
         // Body rows.
         const body = matrix.rows.map(r => {
@@ -3669,11 +3902,22 @@ function exportRegisterPDF() {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(9);
         doc.text('Attendance Cycle: ' + cycle.label, PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
+        // Filter line (only when a Site or Machine is picked) so the
+        // "no filters" PDF keeps the same header layout.
+        let tableStartY = TOP_MARGIN + 9;
+        if (matrix.filtered) {
+            const filterParts = [];
+            if (siteLabel)    filterParts.push('Site: '    + siteLabel);
+            if (machineLabel) filterParts.push('Machine: ' + machineLabel);
+            doc.setFontSize(8);
+            doc.text(filterParts.join('    '), PAGE_W / 2, TOP_MARGIN + 10, { align: 'center' });
+            tableStartY = TOP_MARGIN + 14;
+        }
 
         doc.autoTable({
             head: [headRowA, headRowB],
             body: body,
-            startY: TOP_MARGIN + 9,
+            startY: tableStartY,
             margin: { left: SIDE_MARGIN, right: SIDE_MARGIN, top: TOP_MARGIN, bottom: 10 },
             tableWidth: usableW,
             showHead: 'everyPage',
@@ -3702,7 +3946,12 @@ function exportRegisterPDF() {
             theme: 'grid'
         });
 
-        doc.save('attendance_register_' + cycle.start + '_to_' + cycle.end + '.pdf');
+        let fname = 'attendance_register_' + cycle.start + '_to_' + cycle.end;
+        if (matrix.filtered) {
+            if (siteLabel)    fname += '_site_'    + _slugForFile(siteLabel);
+            if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
+        }
+        doc.save(fname + '.pdf');
     });
     });
 }
