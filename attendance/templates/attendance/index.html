@@ -1087,7 +1087,7 @@ function switchTab(tabName, el) {
 /* Salary tab loader — view-only. Fetches the rendered fragment for a
    given cycle (or the active cycle when none passed) and swaps it into
    #salaryTabBody. Admin gating is enforced server-side; the link is
-   hidden client-side via {% if is_admin %}. */
+   hidden client-side for non-admins. */
 window.loadSalaryTab = function (cycleKey) {
     var body = document.getElementById('salaryTabBody');
     if (!body) return;

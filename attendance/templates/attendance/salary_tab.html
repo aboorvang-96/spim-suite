@@ -10,12 +10,7 @@ View-only: no add/edit/delete.
         <label for="salaryTabCycle" style="font-size:12px;font-weight:700;color:#475569;">Cycle</label>
         <select id="salaryTabCycle" class="form-select" style="min-width:220px;">
             {% for c in available_cycles %}
-            {% with key=c.start|date:"Y-m-d"|add:"_"|add:c.end|date:"Y-m-d" %}
-            <option value="{{ c.start|date:'Y-m-d' }}_{{ c.end|date:'Y-m-d' }}"
-                    {% if active_cycle_key == c.start|date:"Y-m-d"|add:"_"|add:c.end|date:"Y-m-d" %}selected{% endif %}>
-                {{ c.label }}
-            </option>
-            {% endwith %}
+            <option value="{{ c.key }}"{% if c.key == active_cycle_key %} selected{% endif %}>{{ c.label }}</option>
             {% empty %}
             <option value="" selected>{{ cycle_label }}</option>
             {% endfor %}

@@ -747,15 +747,32 @@ def salary_tab(request):
         cycle_end   = c['end']
     cycle_label = f"{cycle_start.strftime('%d %b %Y')} – {cycle_end.strftime('%d %b %Y')}"
 
-    # Salary expenses: reuse the exact helpers Dashboard + Salary Management
-    # already use, so figures match 1:1.
-    from finance.services.site_cards import build_site_ledger
-    from finance.services.salary_panel import build_salary_panel
+    # Salary expenses: reuse the exact ledger Dashboard + Salary Management
+    # read so the figures match 1:1. The panel shape mirrors build_salary_panel
+    # but is assembled inline here (no site-cards dependency, since the
+    # Salary tab has no card list of its own).
+    from decimal import Decimal as _D
+    from finance.services.site_cards import build_site_ledger, site_key as _sk
     ledger = build_site_ledger(admin_id, cycle_start, cycle_end)
-    salary_expenses_panel = build_salary_panel(
-        cycle_start, ledger['salary_by_site'], None,
-    )
     total_salary_expense = float(ledger['totals']['salary'])
+
+    salary_expenses_panel = []
+    for raw_site, entries in (ledger.get('salary_by_site') or {}).items():
+        by_date = {}
+        for e in entries:
+            d = e.get('date')
+            by_date[d] = by_date.get(d, _D('0')) + (e.get('amount') or _D('0'))
+        rows = [{'date': d, 'amount': a} for d, a in by_date.items()]
+        rows.sort(key=lambda r: (r['date'] or cycle_start), reverse=True)
+        k = _sk(raw_site)
+        label = ledger.get('display', {}).get(k) or raw_site or '(No Site)'
+        salary_expenses_panel.append({
+            'label': label,
+            'site':  raw_site or '',
+            'total': sum(by_date.values(), _D('0')),
+            'rows':  rows,
+        })
+    salary_expenses_panel.sort(key=lambda s: (s['label'] or '').lower())
 
     # Salary income: Income.objects with is_salary=True in this cycle.
     from income.models import Income
