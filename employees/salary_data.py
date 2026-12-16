@@ -22,7 +22,7 @@ class SalaryData:
         self.records = list(
             AttendanceRecord.objects
             .filter(employee__admin_id=admin_id)
-            .select_related('employee', 'site_ref')
+            .select_related('employee', 'site_ref', 'machine__site')
         )
         self._days = defaultdict(list)      # employee_id -> [(date, status)]
         for r in self.records:

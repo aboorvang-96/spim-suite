@@ -55,6 +55,22 @@ def get_active_site_names(admin_id, restrict_today=False, today=None, module=Non
 def get_expense_card_seed(admin_id, selected_sites=None, restrict_today=False,
                           today=None, cycle_start=None, cycle_end=None,
                           include_salary_sites=False):
+    """Real Client/Site names for the card seed. The raw union (Projects
+    sites plus attendance label strings, which include machine / vehicle
+    names) is passed through the Projects hierarchy: machines roll up to
+    their parent site and labels that map to no site are dropped. Used by
+    Expense Manager, Income and the Salary Expenses panel alike."""
+    from finance.services.site_resolver import get_resolver
+    names = _raw_card_seed(
+        admin_id, selected_sites=selected_sites, restrict_today=restrict_today,
+        today=today, cycle_start=cycle_start, cycle_end=cycle_end,
+        include_salary_sites=include_salary_sites)
+    return get_resolver(admin_id).real_names(names)
+
+
+def _raw_card_seed(admin_id, selected_sites=None, restrict_today=False,
+                   today=None, cycle_start=None, cycle_end=None,
+                   include_salary_sites=False):
     """Single source of truth for the site-card seed list rendered on
     /expenses/ AND /income/.
 
@@ -310,6 +326,13 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
     from finance.services.salary_ledger import (
         exclude_salary_rows, salary_by_cycle,
     )
+    from finance.services.site_resolver import UNMAPPED_KEY, get_resolver
+
+    # Every raw label is resolved to its REAL parent site (machines roll up,
+    # labels with no site go to "(No Site)"). Only the grouping changes; each
+    # amount is added exactly once, so the totals are unaffected.
+    resolver = get_resolver(admin_id)
+    resolver.unmapped.clear()
 
     zero = D('0')
     credit = defaultdict(lambda: defaultdict(lambda: zero))
@@ -337,8 +360,8 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
     try:
         from income.models import Income
         for i in Income.objects.filter(admin_id=admin_id).only('amount', 'location_site', 'date'):
-            k = site_key(i.location_site)
-            _seen(k, i.location_site, i.date)
+            k = resolver.key(i.location_site, 'income')
+            _seen(k, resolver.name(i.location_site), i.date)
             if i.date:
                 credit[k][_ck(i.date)] += i.amount or zero
     except Exception:
@@ -347,15 +370,15 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
             "build_site_ledger: income read failed admin=%s", admin_id)
 
     expenses = Transaction.objects.filter(admin_id=admin_id, type='expense')
-    for t in expenses.only('location_site', 'date'):
-        _seen(site_key(t.location_site), t.location_site, t.date)
     for t in exclude_salary_rows(expenses).only('amount', 'location_site', 'date'):
+        k = resolver.key(t.location_site, 'expense')
+        _seen(k, resolver.name(t.location_site), t.date)
         if t.date:
-            manual[site_key(t.location_site)][_ck(t.date)] += t.amount or zero
+            manual[k][_ck(t.date)] += t.amount or zero
 
     salary_by_site = {}
     try:
-        cycles = salary_by_cycle(admin_id, active_key)
+        cycles = salary_by_cycle(admin_id, active_key, resolver=resolver)
         salary_by_site = cycles.get(active_key, {})
         for ck, by_site in cycles.items():
             for raw, rows in by_site.items():
@@ -363,7 +386,7 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
                 if amt:
                     k = site_key(raw)
                     salary_totals[ck] += amt
-                    if k and ck <= active_key:
+                    if k and k != UNMAPPED_KEY and ck <= active_key:
                         salary_keys.add(k)
                     _seen(k, raw, max((r['date'] for r in rows if r.get('date')), default=None))
     except Exception:
@@ -408,6 +431,8 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
         'salary_by_site': salary_by_site,
         'salary_by_cycle': dict(salary_totals),
         'salary_keys': salary_keys,
+        # labels that map to no real site: {label: {'income'|'expense'|'salary': rows}}
+        'unmapped': {k: dict(v) for k, v in resolver.unmapped.items()},
     }
 
 

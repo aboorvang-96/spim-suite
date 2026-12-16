@@ -85,19 +85,25 @@ def salary_lines(admin_id, start=None, end=None, per_cycle=True):
                   key=lambda l: (l['site'].lower(), l['date']))
 
 
-def salary_by_cycle(admin_id, cycle_key, include_history=True):
+def salary_by_cycle(admin_id, cycle_key, include_history=True, resolver=None):
     """{cycle_key: {site: [{'date', 'amount'}]}} with each salary counted once.
 
     Covers `cycle_key` and, with include_history, every cycle that has
     attendance or payroll rows. A cycle with neither is left out, so the
     no-attendance base-salary fallback cannot invent history.
+
+    Sites are REAL sites only: a machine / vehicle label is rolled up to its
+    parent site (Projects: Site > MachineLocation) and a label that maps to
+    no site is gathered in one "(Unmapped)" line. Amounts are only regrouped.
     """
     from accounts.cycle_utils import get_salary_cycle
     from accounts.date_utils import today_ist
     from attendance.site_utils import OFFICE_SITE_NAME
     from employees.salary_data import SalaryData
     from employees.views import compute_cycle_salary_by_site
+    from finance.services.site_resolver import get_resolver
 
+    resolver = resolver or get_resolver(admin_id)
     data = SalaryData(admin_id)     # read once, shared by every cycle below
     today = today_ist()
     attended = {
@@ -117,7 +123,7 @@ def salary_by_cycle(admin_id, cycle_key, include_history=True):
     for ck in computed:
         c = _cycle(ck)
         by_site = compute_cycle_salary_by_site(
-            admin_id, c['start'], c['end'], data=data)
+            admin_id, c['start'], c['end'], data=data, resolver=resolver)
         out[ck] = {site: list(rows) for site, rows in by_site.items()}
 
     # Payroll rows that are the only salary record for (employee, cycle).
@@ -151,4 +157,11 @@ def salary_by_cycle(admin_id, cycle_key, include_history=True):
         for site, amount in rows:
             by_site.setdefault(site, []).append({'date': end, 'amount': amount})
 
-    return out
+    # Regroup under real sites. Every row is kept, so totals are unchanged.
+    rolled = {}
+    for ck, by_site in out.items():
+        merged = {}
+        for raw, rows in by_site.items():
+            merged.setdefault(resolver.salary_name(raw), []).extend(rows)
+        rolled[ck] = merged
+    return rolled

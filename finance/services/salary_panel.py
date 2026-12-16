@@ -13,6 +13,7 @@ The site list is the Expense site cards' own list, so both surfaces agree.
 from decimal import Decimal
 
 from finance.services.site_cards import site_key
+from finance.services.site_resolver import UNMAPPED_KEY, UNMAPPED_LABEL
 
 
 def build_salary_panel(cycle_start, salary_by_site, card_sites):
@@ -58,4 +59,20 @@ def build_salary_panel(cycle_start, salary_by_site, card_sites):
         })
 
     out.sort(key=lambda b: b['label'].lower())
+
+    # Salary whose label maps to no real site (or has none) is kept in ONE
+    # extra line, so the panel still adds up to the Salary (reference) total.
+    leftover = {}
+    for k in ('', UNMAPPED_KEY):
+        for d, amt in rows_by_site.get(k, {}).items():
+            leftover[d] = leftover.get(d, Decimal('0')) + amt
+    if any(leftover.values()):
+        rows = [{'date': d, 'amount': amt} for d, amt in leftover.items()]
+        rows.sort(key=lambda r: (r['date'] or cycle_start), reverse=True)
+        out.append({
+            'label': UNMAPPED_LABEL,
+            'site':  UNMAPPED_LABEL,
+            'total': sum(leftover.values(), Decimal('0')),
+            'rows':  rows,
+        })
     return out

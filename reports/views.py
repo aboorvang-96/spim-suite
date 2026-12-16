@@ -87,14 +87,16 @@ def _apply_filters(txn_qs, inc_qs, branch_id, cat_param, min_amt, max_amt):
     return txn_qs, inc_qs
 
 
-def _filter_site(qs, site):
+def _filter_site(qs, site, admin_id):
     """Narrow to one site, matching rows the way the site cards group them."""
     if not site:
         return qs
     key = site_key(site)
     qs = qs.annotate(_site=Lower(Trim('location_site')))
     if key:
-        return qs.filter(_site=key)
+        # The site's own rows plus rows recorded against its machines.
+        from finance.services.site_resolver import get_resolver
+        return qs.filter(_site__in=get_resolver(admin_id).aliases(site))
     return qs.filter(Q(_site__isnull=True)
                      | Q(_site__in=['', NO_SITE_LABEL.lower(), NO_SITE_VALUE.lower()]))
 
@@ -242,8 +244,8 @@ def _report(user, params, start, end):
                     or (category and not category.startswith('i_')))
 
     txn_qs, inc_qs = _apply_filters(*_base_qs(user), branch, category, min_amt, max_amt)
-    expense_days = _by_day(_filter_site(exclude_salary_rows(txn_qs), site), start, end)
-    income_days = _by_day(_filter_site(inc_qs, site), start, end)
+    expense_days = _by_day(_filter_site(exclude_salary_rows(txn_qs), site, admin_id), start, end)
+    income_days = _by_day(_filter_site(inc_qs, site, admin_id), start, end)
 
     salary_days = defaultdict(Decimal)
     totals = None

@@ -204,11 +204,15 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
     # earlier site-detail Add-Row submissions wrote back into location_site.
     # This is what fixes the "two (No Site) cards" symptom — the grouping
     # key is now identical regardless of how the row was created.
-    from finance.services.site_cards import site_key
+    from finance.services.site_resolver import get_resolver
+    _resolver = get_resolver(admin_id)
 
     def _site_key_display(raw):
-        k = site_key(raw)
-        return (k, (raw or '').strip()) if k else ('', '(No Site)')
+        # Real sites only: a machine / vehicle label groups under its parent
+        # site; a blank or unmapped label under "(No Site)".
+        name = _resolver.name(raw)
+        k = _resolver.key(raw)
+        return (k, name) if k else ('', '(No Site)')
 
     def _cycle_key_for(d):
         """Cycle bucket key for a date. Uses SPIM 26→25 cycle month_key
@@ -661,14 +665,15 @@ def _day_expense_txns(admin_id, skey, date, lock=False):
     """Every non-salary expense Transaction for (tenant, site key, date) —
     the same population the site panel renders. Site matching uses the
     shared site_key() so '', NULL and '(No Site)' land in one bucket."""
-    from finance.services.site_cards import site_key
+    from finance.services.site_resolver import get_resolver
+    resolver = get_resolver(admin_id)
     qs = (Transaction.objects
           .filter(admin_id=admin_id, type='expense', date=date)
           .order_by('pk'))
     qs = exclude_salary_rows(qs)
     if lock:
         qs = qs.select_for_update()
-    return [t for t in qs if site_key(t.location_site) == skey]
+    return [t for t in qs if resolver.key(t.location_site) == skey]
 
 
 def _parse_day_amount(raw):
@@ -704,13 +709,14 @@ def save_expense_day(request):
     from django.db import transaction as db_tx
     from django.core.exceptions import ValidationError
     from finance.services.site_cards import ensure_site, site_key
+    from finance.services.site_resolver import get_resolver
 
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'POST required.'}, status=405)
 
     admin_id = get_admin_id(request.user)
     raw_site = request.POST.get('site', '')
-    skey = site_key(raw_site)
+    skey = get_resolver(admin_id).key(raw_site)
     date = _parse_iso_date(request.POST.get('date'))
     if date is None:
         return JsonResponse({'success': False, 'message': 'Please enter a valid date.'}, status=400)
@@ -994,12 +1000,16 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
         qs = qs.filter(sq)
 
     if sites:
+        from finance.services.site_resolver import get_resolver
+        _site_resolver = get_resolver(admin_id)
         sq = Q()
         for s in sites:
             if s == 'UNASSIGNED':
                 sq |= Q(location_site__isnull=True) | Q(location_site='')
             else:
-                sq |= Q(location_site__iexact=s)
+                # The site's own rows plus rows recorded against its machines.
+                for alias in _site_resolver.aliases(s):
+                    sq |= Q(location_site__iexact=alias)
         qs = qs.filter(sq)
 
     filters = {
@@ -1623,12 +1633,16 @@ def _export_data(request):
 
     sites = {}
 
+    from finance.services.site_resolver import get_resolver
+    _resolver = get_resolver(admin_id)
+
     def _group(raw):
-        key = site_key(raw)
+        # Real sites only: machine rows group under their parent site.
+        key = _resolver.key(raw)
         g = sites.get(key)
         if g is None:
             g = sites[key] = {
-                'site': (raw or '').strip() if key else NO_SITE_LABEL,
+                'site': _resolver.name(raw) if key else NO_SITE_LABEL,
                 'rows': [], 'opening': _D('0'), 'credit': _D('0'),
                 'debit': _D('0'),
             }
@@ -1652,7 +1666,7 @@ def _export_data(request):
         if end:
             income_qs = income_qs.filter(date__lte=end)
         for i in income_qs.only('amount', 'location_site', 'date'):
-            if wanted is None or site_key(i.location_site) in wanted:
+            if wanted is None or _resolver.key(i.location_site) in wanted:
                 _group(i.location_site)['credit'] += i.amount or _D('0')
 
     for g in sites.values():

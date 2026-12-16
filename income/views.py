@@ -213,12 +213,16 @@ def income_list(request):
         incomes = incomes.filter(sq)
 
     if sites:
+        from finance.services.site_resolver import get_resolver
+        _site_resolver = get_resolver(get_admin_id(request.user))
         sq = Q()
         for s in sites:
             if s == 'UNASSIGNED':
                 sq |= Q(location_site__isnull=True) | Q(location_site='')
             else:
-                sq |= Q(location_site__iexact=s)
+                # The site's own rows plus rows recorded against its machines.
+                for alias in _site_resolver.aliases(s):
+                    sq |= Q(location_site__iexact=alias)
         incomes = incomes.filter(sq)
 
     from categories.models import IncomeCategory
@@ -302,8 +306,10 @@ def income_list(request):
     # ?edit_income=<pk> (the Expense Manager's "Edit in Income" link): make
     # sure that row's site card is on the page even if it has no money now.
     _edit_pk = (request.GET.get('edit_income') or '').strip()
+    from finance.services.site_resolver import get_resolver as _get_resolver
+    _resolver = _get_resolver(admin_id)
     _extra_keys = {
-        _site_key(i.location_site) for i in incomes_list if str(i.pk) == _edit_pk
+        _resolver.key(i.location_site) for i in incomes_list if str(i.pk) == _edit_pk
     }
     sites_grouped = _group_incomes_by_site(
         incomes_list, request.user, seed_names=seed_site_names,
@@ -403,6 +409,7 @@ def _salary_cycle_expense_totals(admin_id, cycle, by_site=None):
     from decimal import Decimal as _D
     from accounts.cycle_utils import get_salary_cycle
     from finance.services.salary_ledger import salary_by_cycle
+    from finance.services.site_resolver import UNMAPPED_LABEL
 
     out = {}
     # `by_site` is this cycle's salary when the caller's ledger already has it.
@@ -414,8 +421,8 @@ def _salary_cycle_expense_totals(admin_id, cycle, by_site=None):
             by_site = {}
     for raw_site, entries in by_site.items():
         raw = (raw_site or '').strip()
-        if not raw:
-            continue
+        if not raw or raw == UNMAPPED_LABEL:
+            continue    # no real site to enter salary income against
         k = raw.lower()
         total = _D('0')
         for e in entries:
@@ -662,18 +669,21 @@ def _group_incomes_by_site(incomes, user, seed_names=None,
     from accounts.views import get_admin_id
     from accounts.cycle_utils import get_salary_cycle
     from accounts.date_utils import today_ist
-    from finance.services.site_cards import build_site_cards, site_key
+    from finance.services.site_cards import build_site_cards
+    from finance.services.site_resolver import get_resolver
 
     admin_id = get_admin_id(user)
+    resolver = get_resolver(admin_id)
     if cycle_start is None or cycle_end is None:
         _c = get_salary_cycle(today_ist())
         cycle_start, cycle_end = _c['start'], _c['end']
 
     row_groups = {}
     for i in incomes:
-        k = site_key(getattr(i, 'location_site', None))
+        # Real sites only: a machine's income rows list under its parent site.
+        k = resolver.key(getattr(i, 'location_site', None))
         g = row_groups.setdefault(k, {
-            'site': (getattr(i, 'location_site', None) or '').strip(),
+            'site': resolver.name(getattr(i, 'location_site', None)),
             'site_key': k, 'count': 0, 'transactions': [], 'latest_date': None,
         })
         g['count'] += 1

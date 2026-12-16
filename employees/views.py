@@ -780,7 +780,7 @@ def compute_cycle_salary_total(admin_id, cycle_start, cycle_end, is_vehicle=None
     return total
 
 
-def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end, data=None):
+def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end, data=None, resolver=None):
     """Per-site salary accrual for a cycle. Sum-matches compute_cycle_salary_total.
 
     Pass 1: iterate every AttendanceRecord for the tenant in the cycle
@@ -826,6 +826,14 @@ def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end, data=None):
         if amt <= 0:
             continue
         site = resolve_working_site(att) or OFFICE_SITE_NAME
+        # A label that is not itself a site (a machine / vehicle name or free
+        # text) follows the attendance's machine to that machine's parent
+        # site. A label that already is a real site is never moved.
+        if resolver is not None and att.machine_id and not resolver.is_site(site):
+            try:
+                site = att.machine.site.name or site
+            except Exception:
+                pass
         by_site[site].append({'date': att.date, 'amount': amt})
         attended_by_emp[att.employee_id] += amt
 
