@@ -295,7 +295,7 @@ def _next_cycle_key(key):
     return f'{y + 1}-01' if m == 12 else f'{y}-{m + 1:02d}'
 
 
-def build_site_ledger(admin_id, cycle_start, cycle_end):
+def build_site_ledger(admin_id, cycle_start, cycle_end, include_salary_income=True):
     """THE source of site and cycle money totals. Income + Expense site cards,
     both pages' top tiles, the Salary Expenses panel and the Dashboard read
     this, so they cannot disagree. Computed live; nothing is stored.
@@ -359,7 +359,14 @@ def build_site_ledger(admin_id, cycle_start, cycle_end):
 
     try:
         from income.models import Income
-        for i in Income.objects.filter(admin_id=admin_id).only('amount', 'location_site', 'date'):
+        from finance.services.salary_ledger import exclude_salary_incomes
+        _inc_qs = Income.objects.filter(admin_id=admin_id).only('amount', 'location_site', 'date', 'is_salary')
+        if not include_salary_income:
+            # Income/Expense Manager + Reports + Transactions must see the
+            # non-salary ledger only (2026-12). Dashboard + SPIM Lite keep
+            # the default `True` so their figures stay unchanged.
+            _inc_qs = exclude_salary_incomes(_inc_qs)
+        for i in _inc_qs:
             k = resolver.key(i.location_site, 'income')
             _seen(k, resolver.name(i.location_site), i.date)
             if i.date:

@@ -10,7 +10,7 @@ import csv
 from accounts.views import is_admin_user, get_admin_id
 from branches.models import LocationSite
 from finance.models import Source, Transaction as FinanceTransaction
-from finance.services.salary_ledger import exclude_salary_rows
+from finance.services.salary_ledger import exclude_salary_incomes, exclude_salary_rows
 
 
 # Fixed 8-slot accent palette — same colours / ordering as
@@ -63,7 +63,9 @@ def _balance_by_combo(user, is_admin):
     else:
         income_qs  = Income.objects.filter(user=user)
         expense_qs = FinanceTransaction.objects.filter(user=user, type='expense')
-    # Salary is reference-only: it never reduces an income balance.
+    # Salary rows (expense + income) are moved to Attendance > Salary;
+    # Income Manager totals must not include either.
+    income_qs  = exclude_salary_incomes(income_qs)
     expense_qs = exclude_salary_rows(expense_qs)
 
     combo_map = {}
@@ -302,7 +304,8 @@ def income_list(request):
         {('' if s == 'UNASSIGNED' else _site_key(s)) for s in sites} if sites else None
     )
     from finance.services.site_cards import build_site_ledger
-    ledger = build_site_ledger(admin_id, _cycle['start'], _cycle['end'])
+    # Income Manager hides salary (2026-12): read the non-salary ledger.
+    ledger = build_site_ledger(admin_id, _cycle['start'], _cycle['end'], include_salary_income=False)
     # ?edit_income=<pk> (the Expense Manager's "Edit in Income" link): make
     # sure that row's site card is on the page even if it has no money now.
     _edit_pk = (request.GET.get('edit_income') or '').strip()
@@ -539,6 +542,8 @@ def income_export_csv(request):
         incomes = Income.objects.filter(admin_id=get_admin_id(request.user)).select_related('category', 'user')
     else:
         incomes = Income.objects.filter(user=request.user).select_related('category')
+    # Downloads never include salary income (moved to Attendance > Salary).
+    incomes = exclude_salary_incomes(incomes)
 
     response = HttpResponse(content_type='text/csv')
     response['Content-Disposition'] = 'attachment; filename="income-export.csv"'
@@ -1250,7 +1255,11 @@ def delete_incomes_by_sites(request):
         if collapsed != stripped:
             site_q |= Q(location_site__iexact=collapsed)
 
-    base_qs = Income.objects.filter(admin_id=admin_id).filter(site_q)
+    # Bulk delete ignores salary income rows — those live only on the
+    # Attendance Register > Salary tab and are never editable from here.
+    base_qs = exclude_salary_incomes(
+        Income.objects.filter(admin_id=admin_id)
+    ).filter(site_q)
 
     from finance.models import ModuleHiddenSite
 

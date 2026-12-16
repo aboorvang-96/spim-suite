@@ -29,15 +29,7 @@
           style="display:none;" onclick="exitIncomeDeleteMode()">
     Cancel
   </button>
-  <button type="button" id="toggleSalaryIncomePanel" class="btn btn-outline btn-sm"
-          style="display:inline-flex;align-items:center;gap:6px;color:#c2410c;border-color:#fdba74;background:#fff7ed;"
-          title="Show / hide Salary Income side panel"
-          aria-pressed="false">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-      <path d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8V7m0 1v8m0 0v1"/>
-    </svg>
-    <span id="toggleSalaryIncomePanelLabel">Salary Income</span>
-  </button>
+  {# Salary Income toggle removed (2026-12): salary moved to Attendance Register > Salary. #}
   {# Global "+ Add Income" removed — income is now created inline per site card. #}
 </div>
 {% endblock %}
@@ -725,57 +717,7 @@
        (admin_id, site, is_salary=True) inside the cycle window. Delete
        clears the credit entry; the seeded row stays visible with blank
        From/Credit/Remarks and Balance = −Salary. -->
-  <aside class="salary-income-panel" id="salaryIncomePanel"
-         data-cycle-start="{{ salary_cycle_start|date:'Y-m-d' }}"
-         data-cycle-end="{{ salary_cycle_end|date:'Y-m-d' }}">
-    <h3>Salary Income</h3>
-    <p class="cycle-note">Cycle: {{ salary_cycle_label }}</p>
-    <div style="overflow-x:auto;">
-      <table class="sip-table">
-        <thead>
-          <tr>
-            <th>Site</th>
-            <th>From</th>
-            <th style="text-align:right;width:120px;">Credit Amount</th>
-            <th style="text-align:right;width:110px;">Salary</th>
-            <th style="text-align:right;width:120px;">Balance</th>
-            <th>Remarks</th>
-            <th style="text-align:center;width:110px;">Action</th>
-          </tr>
-        </thead>
-        <tbody id="salaryIncomeTbody">
-          {% for r in salary_panel_rows %}
-          <tr class="sip-row"
-              data-income-id="{{ r.id|default_if_none:'' }}"
-              data-site="{{ r.site }}"
-              data-from="{{ r.from_account }}"
-              data-credit="{{ r.credit|stringformat:'s' }}"
-              data-salary="{{ r.salary|stringformat:'s' }}"
-              data-remarks="{{ r.remarks }}">
-            <td class="cell-site">{{ r.label|default:r.site }}</td>
-            <td class="cell-from">{% if r.from_account %}{{ r.from_account }}{% else %}-{% endif %}</td>
-            <td class="cell-credit num credit">{% if r.credit %}+₹{{ r.credit|floatformat:2 }}{% else %}-{% endif %}</td>
-            <td class="cell-salary num total">₹{{ r.salary|floatformat:2 }}</td>
-            <td class="cell-balance num {% if r.balance > 0 %}bal-pos{% elif r.balance < 0 %}bal-neg{% else %}bal-zero{% endif %}">
-              {% if r.balance > 0 %}+{% endif %}₹{{ r.balance|floatformat:2 }}
-            </td>
-            <td class="cell-remarks">{{ r.remarks|default:"-" }}</td>
-            <td style="text-align:center;white-space:nowrap;">
-              <button type="button" class="btn-action-mini edit sip-row-edit-btn">Edit</button>
-              {% if r.id %}
-              <button type="button" class="btn-action-mini delete sip-row-del-btn">Del</button>
-              {% endif %}
-            </td>
-          </tr>
-          {% empty %}
-          <tr class="sip-empty-row">
-            <td colspan="7" class="sip-empty">No salary expenses recorded in this cycle. Add a salary run first.</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </aside>
+  {# Salary Income panel removed (2026-12): salary moved to Attendance Register > Salary. #}
   </div><!-- /.income-shell -->
 </div>
 
@@ -1259,14 +1201,9 @@
 })();
 </script>
 
-<!-- ═══════ Salary Income side-panel behaviour ═══════
-     Seeded rows only — no + Add Row, no Date column. Each row shows
-     one site with an expense-side salary this cycle. Edit puts From /
-     Credit / Remarks into inputs; Save upserts a single Income row per
-     (admin_id, site, is_salary=True) inside the cycle window via
-     income:add or income:edit (server enforces the 1-per-site rule).
-     Delete clears the credit entry — the seeded row stays visible.
-     From input reuses the shared /income/api/autocomplete/ pool. -->
+<!-- Salary Income side-panel behaviour removed (2026-12): salary moved
+     to Attendance Register > Salary. -->
+{% if False %}
 <script>
 (function () {
   var TOGGLE_KEY = "spim.income.salaryPanelOpen";
@@ -1602,6 +1539,7 @@
   });
 })();
 </script>
+{% endif %}
 
 
 <!-- ═══════ Delete Confirmation Modal ═══════ -->

@@ -111,8 +111,11 @@ def _balance_by_combo_expense(user):
 
     try:
         from income.models import Income
-        income_qs = Income.objects.filter(admin_id=admin_id).only(
-            'amount', 'payment_by', 'payment_mode',
+        from finance.services.salary_ledger import exclude_salary_incomes
+        income_qs = exclude_salary_incomes(
+            Income.objects.filter(admin_id=admin_id).only(
+                'amount', 'payment_by', 'payment_mode', 'is_salary',
+            )
         )
         for i in income_qs:
             source  = (i.payment_by or '').strip()
@@ -238,9 +241,14 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
     income_rows_by_site = {}
     try:
         from income.models import Income
-        income_qs = Income.objects.filter(admin_id=admin_id).only(
-            'id', 'amount', 'location_site', 'date',
-            'from_account', 'to_account', 'is_salary',
+        from finance.services.salary_ledger import exclude_salary_incomes
+        # Expense Manager hides salary income (2026-12): the per-card Credit
+        # totals and Credit tables never include is_salary rows.
+        income_qs = exclude_salary_incomes(
+            Income.objects.filter(admin_id=admin_id).only(
+                'id', 'amount', 'location_site', 'date',
+                'from_account', 'to_account', 'is_salary',
+            )
         )
         for i in income_qs:
             key, disp = _site_key_display(i.location_site)
@@ -1071,7 +1079,9 @@ def transaction_list(request):
     # Dashboard read. The [AUTO-SAL:*] Transaction rows are incomplete for
     # pre-cutover attendance and must not be used for totals.
     from finance.services.site_cards import build_site_ledger
-    ledger = build_site_ledger(admin_id, cycle_start, cycle_end)
+    # Expense Manager hides salary (2026-12): the shared ledger is read
+    # without salary incomes so site-card Credit/Balance totals exclude them.
+    ledger = build_site_ledger(admin_id, cycle_start, cycle_end, include_salary_income=False)
     total_salary_expense = float(ledger['totals']['salary'])
 
     # Total Expenses = non-salary Transactions + true cycle salary accrual,
@@ -1620,16 +1630,9 @@ def _export_data(request):
         for _t in rows:
             _t.__dict__.setdefault('expense_category', '')
 
+    # Salary (reference) lines removed from Expense downloads (2026-12).
+    # Salary totals live on the Attendance Register > Salary tab only.
     salary_ref = []
-    if plain:
-        for line in salary_lines(admin_id, start, end):
-            if wanted is None or site_key(line['site']) in wanted:
-                salary_ref.append({
-                    'site': line['site'] if site_key(line['site']) else NO_SITE_LABEL,
-                    'date': line['date'],
-                    'cycle': _cycle_key_label(line['cycle']),
-                    'amount': line['amount'],
-                })
 
     sites = {}
 
@@ -1654,13 +1657,16 @@ def _export_data(request):
         g['debit'] += t.amount or _D('0')
 
     if cycle_scope and plain:
-        ledger = build_site_ledger(admin_id, cycle_start, cycle_end)
+        # Expense download hides salary income (2026-12 — moved to Attendance).
+        ledger = build_site_ledger(
+            admin_id, cycle_start, cycle_end, include_salary_income=False)
         for field in ('opening', 'credit'):
             for key, amount in ledger[field].items():
                 if amount and (wanted is None or key in wanted):
                     _group(ledger['display'].get(key) or key)[field] = amount
     else:
-        income_qs = Income.objects.filter(admin_id=admin_id)
+        from finance.services.salary_ledger import exclude_salary_incomes
+        income_qs = exclude_salary_incomes(Income.objects.filter(admin_id=admin_id))
         if start:
             income_qs = income_qs.filter(date__gte=start)
         if end:

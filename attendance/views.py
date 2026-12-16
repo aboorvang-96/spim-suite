@@ -709,3 +709,94 @@ def client_site_suggest(request):
         [{k: r[k] for k in ('client_id', 'site_id', 'label')} for r in rows[:10]],
         safe=False,
     )
+
+
+# ═════════ Salary tab (admin-only, view-only) ═════════
+# Salary Income and Salary Expenses were removed from Income/Expense Manager
+# in 2026-12 and moved here. This endpoint renders one HTML fragment the
+# Attendance Register's Salary tab loads via fetch(). No add/edit/delete.
+@login_required
+def salary_tab(request):
+    """Return the Salary Income and Salary Expenses panels for the
+    Attendance Register's Salary tab. Admin only (server-enforced).
+
+    Query params:
+      cycle=YYYY-MM-DD_YYYY-MM-DD   cycle start_end (defaults to current)
+    """
+    if not bool(getattr(request.user, 'is_admin', False)):
+        return HttpResponseForbidden('Admin only')
+
+    admin_id = get_admin_id(request.user)
+
+    from accounts.cycle_utils import get_salary_cycle
+    from accounts.date_utils import today_ist
+
+    # Pick the cycle by ?cycle=YYYY-MM-DD_YYYY-MM-DD, else active cycle.
+    cycle_param = (request.GET.get('cycle') or '').strip()
+    cycle_start = cycle_end = None
+    if cycle_param and '_' in cycle_param:
+        try:
+            a, b = cycle_param.split('_', 1)
+            cycle_start = datetime.date.fromisoformat(a)
+            cycle_end   = datetime.date.fromisoformat(b)
+        except Exception:
+            cycle_start = cycle_end = None
+    if not (cycle_start and cycle_end):
+        c = get_salary_cycle(today_ist())
+        cycle_start = c['start']
+        cycle_end   = c['end']
+    cycle_label = f"{cycle_start.strftime('%d %b %Y')} – {cycle_end.strftime('%d %b %Y')}"
+
+    # Salary expenses: reuse the exact helpers Dashboard + Salary Management
+    # already use, so figures match 1:1.
+    from finance.services.site_cards import build_site_ledger
+    from finance.services.salary_panel import build_salary_panel
+    ledger = build_site_ledger(admin_id, cycle_start, cycle_end)
+    salary_expenses_panel = build_salary_panel(
+        cycle_start, ledger['salary_by_site'], None,
+    )
+    total_salary_expense = float(ledger['totals']['salary'])
+
+    # Salary income: Income.objects with is_salary=True in this cycle.
+    from income.models import Income
+    salary_income_qs = (
+        Income.objects.filter(
+            admin_id=admin_id, is_salary=True,
+            date__gte=cycle_start, date__lte=cycle_end,
+        ).order_by('location_site', 'date')
+    )
+    salary_income_rows = []
+    total_salary_income = 0.0
+    for i in salary_income_qs:
+        amt = float(i.amount or 0)
+        total_salary_income += amt
+        salary_income_rows.append({
+            'id':           i.id,
+            'date':         i.date,
+            'site':         i.location_site or '(No Site)',
+            'from_account': i.from_account or '',
+            'to_account':   i.to_account or '',
+            'amount':       amt,
+            'description':  i.description or '',
+        })
+
+    # Cycle picker — reuse finance's _available_cycles if present, else
+    # last 8 cycles computed inline so the tab is self-sufficient.
+    try:
+        from finance.views import _available_cycles
+        available_cycles = _available_cycles(n=8)
+    except Exception:
+        available_cycles = []
+    active_cycle_key = f"{cycle_start.isoformat()}_{cycle_end.isoformat()}"
+
+    return render(request, 'attendance/salary_tab.html', {
+        'cycle_start':           cycle_start,
+        'cycle_end':             cycle_end,
+        'cycle_label':           cycle_label,
+        'active_cycle_key':      active_cycle_key,
+        'available_cycles':      available_cycles,
+        'salary_expenses_panel': salary_expenses_panel,
+        'total_salary_expense':  total_salary_expense,
+        'salary_income_rows':    salary_income_rows,
+        'total_salary_income':   total_salary_income,
+    })

@@ -41,6 +41,30 @@ def exclude_salary_rows(qs):
                       | Q(reference__startswith=PAYROLL_PREFIX))
 
 
+def is_salary_transaction(txn):
+    """True when a finance.Transaction row is a salary shadow / payroll run."""
+    ref = (getattr(txn, 'reference', '') or '')
+    return ref.startswith(AUTO_SAL_PREFIX) or ref.startswith(PAYROLL_PREFIX)
+
+
+def exclude_salary_incomes(qs):
+    """Drop every salary Income row (is_salary=True). The 2026-12 move of
+    the salary views into Attendance Register leaves is_salary rows DB-
+    only: everywhere outside Attendance's Salary tab / Dashboard / Salary
+    Management must filter them out through this helper so the Income and
+    Expense Manager, Transactions, and Reports screens stay non-salary."""
+    try:
+        return qs.filter(is_salary=False)
+    except Exception:
+        # Pre-0006 DB — treat the whole queryset as non-salary.
+        return qs
+
+
+def is_salary_income(income):
+    """True when an income.Income row is a salary entry."""
+    return bool(getattr(income, 'is_salary', False))
+
+
 def _attendance_figure(data, employee, month_date):
     """What the attendance-based calculation charges one employee for the
     payroll month: the same calls compute_cycle_salary_by_site makes."""

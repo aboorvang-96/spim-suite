@@ -5,7 +5,9 @@ from django.http import HttpResponse
 from django.db.models import Count, Min, Q, Sum
 from django.db.models.functions import Lower, Trim
 from finance.models import Transaction, Category
-from finance.services.salary_ledger import exclude_salary_rows, salary_lines
+from finance.services.salary_ledger import (
+    exclude_salary_incomes, exclude_salary_rows,
+)
 from finance.services.site_cards import (
     NO_SITE_LABEL, NO_SITE_VALUE, build_site_ledger, site_choices, site_key,
 )
@@ -25,16 +27,20 @@ import json
 # ─── querysets ───────────────────────────────────────────────────────────────
 
 def _base_qs(user):
+    """Reports exclude salary rows (expense + income) by default — salary
+    is viewable only on Attendance Register > Salary (2026-12)."""
     admin_id = get_admin_id(user)
     if user.is_admin:
-        return (
-            Transaction.objects.filter(admin_id=admin_id, type='expense'),
-            Income.objects.filter(admin_id=admin_id),
-        )
-    return (
-        Transaction.objects.filter(user=user, type='expense'),
-        Income.objects.filter(user=user),
-    )
+        txn_qs = exclude_salary_rows(
+            Transaction.objects.filter(admin_id=admin_id, type='expense'))
+        inc_qs = exclude_salary_incomes(
+            Income.objects.filter(admin_id=admin_id))
+    else:
+        txn_qs = exclude_salary_rows(
+            Transaction.objects.filter(user=user, type='expense'))
+        inc_qs = exclude_salary_incomes(
+            Income.objects.filter(user=user))
+    return txn_qs, inc_qs
 
 
 def _apply_filters(txn_qs, inc_qs, branch_id, cat_param, min_amt, max_amt):
@@ -251,20 +257,16 @@ def _report(user, params, start, end):
     totals = None
     if (user.is_admin and _is_cycle(start, end)
             and not (branch or category or min_amt or max_amt)):
-        ledger = build_site_ledger(admin_id, start, end)
+        # Reports hide salary (2026-12): use the non-salary ledger.
+        ledger = build_site_ledger(admin_id, start, end, include_salary_income=False)
         if site:
             totals = {f: ledger[f].get(key, Decimal('0'))
                       for f in ('credit', 'debit', 'opening')}
         else:
             totals = ledger['totals']
-        for raw, rows in ledger['salary_by_site'].items():
-            if not site or site_key(raw) == key:
-                for r in rows:
-                    salary_days[r['date']] += r['amount'] or Decimal('0')
-    elif user.is_admin and not filtered:
-        for line in salary_lines(admin_id, start, end, per_cycle=False):
-            if not site or site_key(line['site']) == key:
-                salary_days[line['date']] += line['amount']
+        # Salary is no longer part of Reports (2026-12). Kept empty so the
+        # ledger-based report path still runs but surfaces nothing.
+        pass
 
     detail = []
     for label, first, last in _buckets(start, end):

@@ -2,6 +2,7 @@ from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.db.models import Q
 from finance.models import Transaction, Category
+from finance.services.salary_ledger import exclude_salary_rows
 from accounts.views import get_admin_id
 from branches.models import Branch
 from datetime import datetime, timedelta
@@ -13,9 +14,12 @@ def transaction_list(request):
     admin_id = get_admin_id(request.user)
     from branches.models import Branch
     import json
-    
-    # Base Queryset
-    qs = Transaction.objects.filter(admin_id=admin_id).select_related('category', 'branch').order_by('-date', '-created_at')
+
+    # Salary rows (shadow + payroll) are viewable only on
+    # Attendance Register > Salary (2026-12); strip them from Transactions.
+    qs = exclude_salary_rows(
+        Transaction.objects.filter(admin_id=admin_id)
+    ).select_related('category', 'branch').order_by('-date', '-created_at')
     
     # Serialize for JS State
     tx_list = []

@@ -12,4 +12,5 @@ urlpatterns = [
     path('remarks/unlock/', views.unlock_remarks, name='unlock_remarks'),
     path('machines/suggest/', views.machine_suggest, name='machine_suggest'),
     path('client-sites/suggest/', views.client_site_suggest, name='client_site_suggest'),
+    path('salary/', views.salary_tab, name='salary_tab'),
 ]

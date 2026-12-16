@@ -456,6 +456,9 @@
     <div class="tabs-nav">
         <div class="tab-link active" onclick="switchTab('attendance', this)">Attendance</div>
         <div class="tab-link" onclick="switchTab('summary', this)">Summary</div>
+        {% if is_admin %}
+        <div class="tab-link" onclick="switchTab('salary', this)">Salary</div>
+        {% endif %}
     </div>
 
     <!-- ═══════════ Attendance Tab ═══════════ -->
@@ -594,6 +597,15 @@
             </div>
         </div>
     </div>
+
+    {% if is_admin %}
+    <!-- ═══════════ Salary Tab (admin only, view-only) ═══════════ -->
+    <div id="tab-salary" class="tab-content hidden">
+        <div id="salaryTabBody">
+            <div style="padding:24px;color:#64748b;font-size:13px;">Loading salary data…</div>
+        </div>
+    </div>
+    {% endif %}
 
 
 </div><!-- /.att-wrap -->
@@ -1063,8 +1075,47 @@ function switchTab(tabName, el) {
         populateSummarySiteDropdown();
         populateSummaryMachineDropdown();
         generateSummary();
+    } else if (tabName === 'salary') {
+        // Salary tab is admin-only (server double-checks). Fetch the
+        // rendered fragment on demand — no new data lives on this page.
+        if (typeof window.loadSalaryTab === 'function') {
+            window.loadSalaryTab();
+        }
     }
 }
+
+/* Salary tab loader — view-only. Fetches the rendered fragment for a
+   given cycle (or the active cycle when none passed) and swaps it into
+   #salaryTabBody. Admin gating is enforced server-side; the link is
+   hidden client-side via {% if is_admin %}. */
+window.loadSalaryTab = function (cycleKey) {
+    var body = document.getElementById('salaryTabBody');
+    if (!body) return;
+    var url = '/attendance/salary/';
+    if (cycleKey) url += '?cycle=' + encodeURIComponent(cycleKey);
+    body.innerHTML = '<div style="padding:24px;color:#64748b;font-size:13px;">Loading salary data…</div>';
+    fetch(url, {headers: {'X-Requested-With': 'XMLHttpRequest'}, credentials: 'same-origin'})
+        .then(function (r) {
+            if (r.status === 403) throw new Error('Salary data is admin-only.');
+            if (!r.ok)            throw new Error('Could not load salary data.');
+            return r.text();
+        })
+        .then(function (html) {
+            body.innerHTML = html;
+            // Run any <script> tags in the fragment (fetch + innerHTML
+            // doesn't execute inline scripts automatically).
+            body.querySelectorAll('script').forEach(function (old) {
+                var s = document.createElement('script');
+                if (old.src) s.src = old.src;
+                else s.textContent = old.textContent;
+                old.parentNode.replaceChild(s, old);
+            });
+        })
+        .catch(function (err) {
+            body.innerHTML = '<div style="padding:24px;color:#ef4444;font-size:13px;">' +
+                (err && err.message ? err.message : 'Could not load salary data.') + '</div>';
+        });
+};
 
 /* Default Summary window = the CURRENT attendance cycle (26→25).
    Reuses getCycles()[0] so the boundary matches the drawer/register

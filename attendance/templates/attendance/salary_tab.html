@@ -1,0 +1,153 @@
+{% comment %}
+Attendance Register > Salary tab fragment (admin only).
+Loaded via fetch() by index.html when the user clicks the Salary tab.
+View-only: no add/edit/delete.
+{% endcomment %}
+<div class="att-card salary-tab-card">
+    <h3 class="att-card-title">Salary — view only</h3>
+
+    <div class="salary-tab-controls" style="display:flex;gap:12px;align-items:center;margin:6px 0 14px;flex-wrap:wrap;">
+        <label for="salaryTabCycle" style="font-size:12px;font-weight:700;color:#475569;">Cycle</label>
+        <select id="salaryTabCycle" class="form-select" style="min-width:220px;">
+            {% for c in available_cycles %}
+            {% with key=c.start|date:"Y-m-d"|add:"_"|add:c.end|date:"Y-m-d" %}
+            <option value="{{ c.start|date:'Y-m-d' }}_{{ c.end|date:'Y-m-d' }}"
+                    {% if active_cycle_key == c.start|date:"Y-m-d"|add:"_"|add:c.end|date:"Y-m-d" %}selected{% endif %}>
+                {{ c.label }}
+            </option>
+            {% endwith %}
+            {% empty %}
+            <option value="" selected>{{ cycle_label }}</option>
+            {% endfor %}
+        </select>
+
+        <div class="salary-tab-toggle" role="tablist" style="display:inline-flex;gap:0;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;">
+            <button type="button" id="salaryToggleIncome" class="salary-tab-toggle-btn active" role="tab"
+                    style="padding:6px 14px;border:none;background:#2563eb;color:#fff;font-size:12px;font-weight:700;cursor:pointer;">
+                Salary Income
+            </button>
+            <button type="button" id="salaryToggleExpense" class="salary-tab-toggle-btn" role="tab"
+                    style="padding:6px 14px;border:none;background:#fff;color:#334155;font-size:12px;font-weight:700;cursor:pointer;">
+                Salary Expenses
+            </button>
+        </div>
+
+        <div style="flex:1;"></div>
+        <span style="font-size:12px;color:#64748b;">Cycle: <b>{{ cycle_label }}</b></span>
+    </div>
+
+    <!-- ═══ Salary Income section ═══ -->
+    <section id="salaryIncomeSection" class="salary-section">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;">
+            <h4 style="font-size:13px;font-weight:800;color:#0f172a;margin:0;">Salary Income</h4>
+            <span style="font-size:12px;font-weight:800;color:#10b981;">Total: ₹{{ total_salary_income|floatformat:2 }}</span>
+        </div>
+        {% if salary_income_rows %}
+        <div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;">
+            <table class="salary-view-table" style="width:100%;border-collapse:collapse;font-size:12px;">
+                <thead style="background:#f8fafc;">
+                    <tr>
+                        <th style="text-align:left;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">Date</th>
+                        <th style="text-align:left;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">Site</th>
+                        <th style="text-align:left;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">From</th>
+                        <th style="text-align:left;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">To</th>
+                        <th style="text-align:right;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">Amount</th>
+                        <th style="text-align:left;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">Remarks</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in salary_income_rows %}
+                    <tr>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;">{{ r.date|date:"d M Y" }}</td>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;">{{ r.site }}</td>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;">{{ r.from_account|default:"-" }}</td>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;">{{ r.to_account|default:"-" }}</td>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700;color:#10b981;">₹{{ r.amount|floatformat:2 }}</td>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;color:#64748b;">{{ r.description|default:"-" }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div style="padding:14px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;color:#64748b;font-size:12px;">
+            No salary income recorded in this cycle.
+        </div>
+        {% endif %}
+    </section>
+
+    <!-- ═══ Salary Expenses section ═══ -->
+    <section id="salaryExpenseSection" class="salary-section" style="display:none;margin-top:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px;">
+            <h4 style="font-size:13px;font-weight:800;color:#0f172a;margin:0;">Salary Expenses</h4>
+            <span style="font-size:12px;font-weight:800;color:#ef4444;">Total: ₹{{ total_salary_expense|floatformat:2 }}</span>
+        </div>
+        {% if salary_expenses_panel %}
+        <div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;">
+            <table class="salary-view-table" style="width:100%;border-collapse:collapse;font-size:12px;">
+                <thead style="background:#f8fafc;">
+                    <tr>
+                        <th style="text-align:left;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">Site</th>
+                        <th style="text-align:left;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">Date</th>
+                        <th style="text-align:right;padding:8px 10px;font-weight:700;color:#475569;border-bottom:1px solid #e2e8f0;">Amount</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for site in salary_expenses_panel %}
+                    <tr style="background:#fafbfc;">
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;font-weight:700;">{{ site.label|default:site.site }}</td>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;color:#64748b;">{{ cycle_start|date:"d/m/y" }} – {{ cycle_end|date:"d/m/y" }}</td>
+                        <td style="padding:8px 10px;border-bottom:1px solid #f1f5f9;text-align:right;font-weight:700;color:#ef4444;">₹{{ site.total|floatformat:2 }}</td>
+                    </tr>
+                    {% for row in site.rows %}
+                    <tr>
+                        <td style="padding:6px 10px 6px 24px;border-bottom:1px solid #f1f5f9;color:#94a3b8;">↳</td>
+                        <td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;color:#64748b;">{{ row.date|date:"d/m/y" }}</td>
+                        <td style="padding:6px 10px;border-bottom:1px solid #f1f5f9;text-align:right;color:#ef4444;">₹{{ row.amount|floatformat:2 }}</td>
+                    </tr>
+                    {% endfor %}
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div style="padding:14px;background:#f8fafc;border:1px dashed #cbd5e1;border-radius:8px;color:#64748b;font-size:12px;">
+            No salary expenses recorded in this cycle.
+        </div>
+        {% endif %}
+    </section>
+</div>
+
+<script>
+(function () {
+    // Toggle between Salary Income and Salary Expenses sections.
+    var btnI = document.getElementById('salaryToggleIncome');
+    var btnE = document.getElementById('salaryToggleExpense');
+    var secI = document.getElementById('salaryIncomeSection');
+    var secE = document.getElementById('salaryExpenseSection');
+
+    function activate(which) {
+        var incOn = (which === 'income');
+        secI.style.display = incOn ? '' : 'none';
+        secE.style.display = incOn ? 'none' : '';
+        btnI.style.background = incOn ? '#2563eb' : '#fff';
+        btnI.style.color      = incOn ? '#fff'    : '#334155';
+        btnE.style.background = incOn ? '#fff'    : '#2563eb';
+        btnE.style.color      = incOn ? '#334155' : '#fff';
+        btnI.classList.toggle('active', incOn);
+        btnE.classList.toggle('active', !incOn);
+    }
+    btnI.addEventListener('click', function () { activate('income'); });
+    btnE.addEventListener('click', function () { activate('expense'); });
+
+    // Cycle picker — reloads the fragment with the picked cycle.
+    var sel = document.getElementById('salaryTabCycle');
+    if (sel) {
+        sel.addEventListener('change', function () {
+            if (typeof window.loadSalaryTab === 'function') {
+                window.loadSalaryTab(sel.value);
+            }
+        });
+    }
+})();
+</script>
