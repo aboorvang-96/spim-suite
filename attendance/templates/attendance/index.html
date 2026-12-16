@@ -7,6 +7,12 @@
 {% block head %}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+<!-- jsPDF 2.3.1 + jsPDF-AutoTable 3.5.31 for real-table exports.
+     html2pdf.bundle above still drives the drawer screenshot PDFs; only
+     the Monthly Attendance Register PDF uses autoTable so wide cycles
+     (28-31 date columns + totals) stay inside A4 landscape. -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.3.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
 <style>
 /* ── Autocomplete (Machine + Work Details columns) ── */
 .ac-wrap { position: relative; width: 100%; }
@@ -3473,16 +3479,25 @@ function _buildRegisterMatrix(cycle) {
     const rows = employees.map(emp => {
         const key = (emp.id && String(emp.id)) || String(emp.pk || '');
         const empMap = recMap[key] || {};
-        let presentCount = 0;
+        // Status totals are counted straight from the raw status string so
+        // the codes stay the single source of truth. Only the five
+        // countable statuses are tallied; 'Sunday' is excluded because
+        // the register's six total columns do not have a slot for it.
+        const totals = { Present: 0, 'No Week Off': 0, Leave: 0, Holiday: 0, 'Weekly Off': 0, 'Half Day': 0 };
         const cells = dates.map(d => {
             const s = empMap[d.iso] || '';
-            if (s === 'Present') presentCount++;
+            if (totals.hasOwnProperty(s)) totals[s]++;
             return REGISTER_STATUS_CODE[s] || '';
         });
         return {
             label: (emp.id || '') + ' / ' + (emp.name || ''),
             cells: cells,
-            present: presentCount
+            present:    totals.Present,
+            noWeekOff:  totals['No Week Off'],
+            leave:      totals.Leave,
+            holiday:    totals.Holiday,
+            weeklyOff:  totals['Weekly Off'],
+            halfDay:    totals['Half Day']
         };
     });
 
@@ -3521,10 +3536,12 @@ function exportRegisterExcel() {
         const matrix = _buildRegisterMatrix(cycle);
         const dates = matrix.dates;
         const numDateCols = dates.length;
-        const remarksColIdx = numDateCols + 1;
-        const lastColIdx = numDateCols + 1;   // EMP col + N date cols + Remarks col
-        // Pad an array of `n` empty strings so the merged title rows span
-        // the full width when SheetJS materialises them.
+        // Six per-status total columns replace the old Remarks column.
+        // Order is fixed by the spec and must match the PDF exactly.
+        const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+        const numTotalCols  = TOTAL_HEADERS.length;
+        const firstTotalColIdx = 1 + numDateCols;         // 0-based column index of first total
+        const lastColIdx       = firstTotalColIdx + numTotalCols - 1;
         const padBlanks = n => Array.from({ length: n }, () => '');
 
         // ── Title rows (span every column) ──
@@ -3532,38 +3549,46 @@ function exportRegisterExcel() {
         const cycleRow = ['Attendance Cycle: ' + cycle.label, ...padBlanks(lastColIdx)];
 
         // ── Two-row header per the register format ──
-        // Header row A: [EMP ID / EMP NAME, Attendance Dates, "", "", …, Remarks]
+        // Header row A: [EMP ID / EMP NAME, Attendance Dates (merged), <total headers>]
         const headerA = ['EMP ID / EMP NAME', 'Attendance Dates'];
         for (let i = 1; i < numDateCols; i++) headerA.push('');
-        headerA.push('Remarks');
-        // Header row B: ["", 26, 27, …, 25, ""]
+        TOTAL_HEADERS.forEach(h => headerA.push(h));
+        // Header row B: ["", 26, 27, …, 25, "", "", "", "", "", ""]
         const headerB = [''];
         dates.forEach(d => headerB.push(d.dom));
-        headerB.push('');
+        for (let i = 0; i < numTotalCols; i++) headerB.push('');
 
         const aoa = [titleRow, cycleRow, headerA, headerB];
         matrix.rows.forEach(r => {
-            aoa.push([r.label, ...r.cells, 'Total Present Days: ' + r.present]);
+            aoa.push([
+                r.label,
+                ...r.cells,
+                r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay
+            ]);
         });
 
         const ws = XLSX.utils.aoa_to_sheet(aoa);
-        // Cell merges — title rows first, then the two-row register header:
+        // Cell merges — title rows + two-row register header:
         //   Row 0 A:end → "MONTHLY ATTENDANCE REGISTER"
         //   Row 1 A:end → "Attendance Cycle: <label>"
-        //   Rows 2..3 A → EMP ID / EMP NAME header (merged vertically)
-        //   Row 2 B..last-date-col → Attendance Dates
-        //   Rows 2..3 remarks col → Remarks (merged vertically)
-        ws['!merges'] = [
+        //   Rows 2..3 A → EMP ID / EMP NAME (merged vertically)
+        //   Row 2 B..last-date-col → "Attendance Dates"
+        //   Rows 2..3 for each total column (merged vertically)
+        const merges = [
             { s: { r: 0, c: 0 }, e: { r: 0, c: lastColIdx } },
             { s: { r: 1, c: 0 }, e: { r: 1, c: lastColIdx } },
             { s: { r: 2, c: 0 }, e: { r: 3, c: 0 } },
-            { s: { r: 2, c: 1 }, e: { r: 2, c: numDateCols } },
-            { s: { r: 2, c: remarksColIdx }, e: { r: 3, c: remarksColIdx } }
+            { s: { r: 2, c: 1 }, e: { r: 2, c: numDateCols } }
         ];
-        // Column widths: label wide, date cells narrow, remarks wide.
+        for (let i = 0; i < numTotalCols; i++) {
+            const c = firstTotalColIdx + i;
+            merges.push({ s: { r: 2, c: c }, e: { r: 3, c: c } });
+        }
+        ws['!merges'] = merges;
+        // Column widths: label wide, date cells narrow, total cells readable.
         const colWidths = [{ wch: 26 }];
         for (let i = 0; i < numDateCols; i++) colWidths.push({ wch: 5 });
-        colWidths.push({ wch: 26 });
+        for (let i = 0; i < numTotalCols; i++) colWidths.push({ wch: 10 });
         ws['!cols'] = colWidths;
 
         const wb = XLSX.utils.book_new();
@@ -3574,82 +3599,110 @@ function exportRegisterExcel() {
 }
 
 function exportRegisterPDF() {
-    if (!window.html2pdf) return;
+    // jsPDF 2.3.1 + jsPDF-AutoTable 3.5.31. Separate from the drawer PDFs
+    // (still html2pdf screenshots) so a 31-day cycle + 7 summary columns
+    // can be laid out as a real table that fits A4 landscape with no
+    // horizontal overflow and no split rows.
+    const jspdfNs = window.jspdf;
+    if (!jspdfNs || !jspdfNs.jsPDF) return;
     const cycle = _selectedRegisterCycle();
     if (!cycle) return;
-    // Same two-prerequisite guard as exportRegisterExcel — ensures the
-    // employees list is present before html2pdf snapshots the table.
     _ensureEmployeesLoaded(function() {
     ensureServerDataFetched(cycle.start, cycle.end, function() {
         const matrix = _buildRegisterMatrix(cycle);
         const dates = matrix.dates;
         const numDateCols = dates.length;
 
-        // Build the register as an HTML table with a two-row header using
-        // rowspan / colspan (mirrors the Excel merge layout above).
-        let html = '<div style="padding:16px; font-family:Arial, sans-serif; color:#111;">';
-        html += '<h2 style="text-align:center; margin:0 0 6px; letter-spacing:0.03em;">MONTHLY ATTENDANCE REGISTER</h2>';
-        html += '<p style="text-align:center; margin:0 0 12px; font-size:11px;">Attendance Cycle: ' + escHtml(cycle.label) + '</p>';
-        html += '<table style="width:100%; border-collapse:collapse; font-size:9px;">';
-        html += '<thead>';
-        html += '<tr>';
-        html += '<th rowspan="2" style="border:1px solid #333; padding:4px; background:#f1f5f9;">EMP ID / EMP NAME</th>';
-        html += '<th colspan="' + numDateCols + '" style="border:1px solid #333; padding:4px; background:#f1f5f9;">Attendance Dates</th>';
-        html += '<th rowspan="2" style="border:1px solid #333; padding:4px; background:#f1f5f9;">Remarks</th>';
-        html += '</tr>';
-        html += '<tr>';
-        dates.forEach(d => {
-            html += '<th style="border:1px solid #333; padding:2px; background:#f8fafc;">' + d.dom + '</th>';
+        // A4 landscape in mm. Small symmetric side margins keep more of
+        // the printable 297mm available for the table itself.
+        const PAGE_W = 297, PAGE_H = 210;
+        const SIDE_MARGIN = 6;
+        const TOP_MARGIN  = 12;
+        const usableW = PAGE_W - 2 * SIDE_MARGIN;
+
+        // Column plan. 6 totals columns are fixed at 10mm each so three-
+        // digit counts (e.g. 100) and the wrapped "Total Days Present" /
+        // "No Week Off" / "Weekly Off" headers render cleanly. Whatever
+        // remains goes to EMP ID / EMP NAME (floor 28mm) and the N date
+        // columns — each date column is an equal share, floored at a
+        // width that comfortably prints "NWO" at the chosen body font.
+        const TOTAL_COL_W = 10;
+        const totalsW = 6 * TOTAL_COL_W;
+        const EMP_COL_W = 32;
+        const datesW = usableW - EMP_COL_W - totalsW;
+        const DATE_COL_W = datesW / numDateCols;
+
+        const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+
+        // Two-row header. Row A: EMP (rowspan), Attendance Dates
+        // (colspan), six total headers (rowspan). Row B: the day-of-month
+        // numbers. AutoTable renders both rows and repeats them on every
+        // page.
+        const headRowA = [
+            { content: 'EMP ID / EMP NAME', rowSpan: 2, styles: { halign: 'left', valign: 'middle' } },
+            { content: 'Attendance Dates', colSpan: numDateCols, styles: { halign: 'center' } }
+        ];
+        TOTAL_HEADERS.forEach(h => headRowA.push({ content: h, rowSpan: 2, styles: { halign: 'center', valign: 'middle' } }));
+        const headRowB = dates.map(d => ({ content: String(d.dom), styles: { halign: 'center' } }));
+
+        // Body rows.
+        const body = matrix.rows.map(r => {
+            const row = [{ content: r.label, styles: { halign: 'left', fontStyle: 'bold' } }];
+            r.cells.forEach(c => row.push({ content: c || '', styles: { halign: 'center' } }));
+            [r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay].forEach(v =>
+                row.push({ content: String(v), styles: { halign: 'center' } })
+            );
+            return row;
         });
-        html += '</tr>';
-        html += '</thead><tbody>';
-        matrix.rows.forEach(r => {
-            html += '<tr>';
-            html += '<td style="border:1px solid #333; padding:3px; font-weight:600; white-space:nowrap;">' + escHtml(r.label) + '</td>';
-            r.cells.forEach(c => {
-                html += '<td style="border:1px solid #333; padding:2px; text-align:center;">' + escHtml(c) + '</td>';
-            });
-            html += '<td style="border:1px solid #333; padding:3px; white-space:nowrap;">Total Present Days: ' + r.present + '</td>';
-            html += '</tr>';
+
+        // Per-column widths so autoTable never overflows.
+        const columnStyles = { 0: { cellWidth: EMP_COL_W } };
+        for (let i = 0; i < numDateCols; i++) columnStyles[1 + i] = { cellWidth: DATE_COL_W };
+        for (let i = 0; i < 6; i++)             columnStyles[1 + numDateCols + i] = { cellWidth: TOTAL_COL_W };
+
+        const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+
+        // Title + cycle line (drawn once at the top; autoTable starts below).
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(12);
+        doc.text('MONTHLY ATTENDANCE REGISTER', PAGE_W / 2, TOP_MARGIN, { align: 'center' });
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(9);
+        doc.text('Attendance Cycle: ' + cycle.label, PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
+
+        doc.autoTable({
+            head: [headRowA, headRowB],
+            body: body,
+            startY: TOP_MARGIN + 9,
+            margin: { left: SIDE_MARGIN, right: SIDE_MARGIN, top: TOP_MARGIN, bottom: 10 },
+            tableWidth: usableW,
+            showHead: 'everyPage',
+            // No row-splitting across pages — a row either fits on the
+            // current page or moves to the next one.
+            rowPageBreak: 'avoid',
+            styles: {
+                fontSize: 6.5,
+                cellPadding: 1,
+                lineWidth: 0.1,
+                lineColor: [60, 60, 60],
+                overflow: 'linebreak',   // wrap long names + total headers
+                valign: 'middle'
+            },
+            headStyles: {
+                fontSize: 7,
+                fontStyle: 'bold',
+                fillColor: [241, 245, 249],
+                textColor: [15, 23, 42],
+                lineWidth: 0.1,
+                lineColor: [60, 60, 60],
+                halign: 'center',
+                valign: 'middle'
+            },
+            columnStyles: columnStyles,
+            theme: 'grid'
         });
-        html += '</tbody></table></div>';
 
-        // html2pdf().from(wrap) internally CLONES `wrap` into its own
-        // container and hands the clone to html2canvas. The clone
-        // inherits `wrap`'s computed styles, so any off-screen
-        // positioning (position:fixed/absolute + left:-9999px) or
-        // invisibility (opacity:0, visibility:hidden) on `wrap`
-        // propagates to the clone and defeats the capture — the drawer
-        // PDF works only because its source element sits inside the
-        // viewport with default opacity. To keep that same "visible
-        // clone" invariant while still hiding the register from the
-        // user, wrap.style stays plain (just width) and we clip via an
-        // ANCESTOR: a size-0 overflow:hidden hider fixed at 0,0.
-        const hider = document.createElement('div');
-        hider.style.position = 'fixed';
-        hider.style.left = '0';
-        hider.style.top = '0';
-        hider.style.width = '0';
-        hider.style.height = '0';
-        hider.style.overflow = 'hidden';
-
-        const wrap = document.createElement('div');
-        wrap.style.width = '1400px';
-        wrap.innerHTML = html;
-
-        hider.appendChild(wrap);
-        document.body.appendChild(hider);
-
-        html2pdf().set({
-            margin: 0.3,
-            filename: 'attendance_register_' + cycle.start + '_to_' + cycle.end + '.pdf',
-            html2canvas: { scale: 2 },
-            jsPDF: { unit: 'in', format: 'a4', orientation: 'landscape' }
-        }).from(wrap).save().then(function() {
-            try { document.body.removeChild(hider); } catch (e) {}
-        }).catch(function() {
-            try { document.body.removeChild(hider); } catch (e) {}
-        });
+        doc.save('attendance_register_' + cycle.start + '_to_' + cycle.end + '.pdf');
     });
     });
 }
