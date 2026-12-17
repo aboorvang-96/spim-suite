@@ -167,7 +167,7 @@ def employee_range_attendance_earnings(employee, start, end, data=None):
     else:
         from attendance.models import AttendanceRecord
         qs = (AttendanceRecord.objects
-              .filter(employee=employee, date__gte=start, date__lte=end, date__lte=today)
+              .filter(employee=employee, date__gte=start, date__lte=min(end, today))
               .values('status'))
         for r in qs:
             counts[r['status']] += 1
