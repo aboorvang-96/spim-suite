@@ -939,18 +939,18 @@
                                     style="height:28px;padding:0 10px;font-size:10px;background:#0f172a;color:#fff;border-color:#0f172a;"
                                     data-dl-site="{{ group.site_key }}">Download ▾</button>
                             {% if group.site_key %}
-                            {% url 'expenses:card_export_pdf'   site_key=group.site_key as _dl_pdf_url %}
-                            {% url 'expenses:card_export_excel' site_key=group.site_key as _dl_xls_url %}
+                            {% url 'expenses:card_export_pdf'   site_key=group.site_key as dl_pdf_url %}
+                            {% url 'expenses:card_export_excel' site_key=group.site_key as dl_xls_url %}
                             {% else %}
-                            {% url 'expenses:card_export_pdf_other'   as _dl_pdf_url %}
-                            {% url 'expenses:card_export_excel_other' as _dl_xls_url %}
+                            {% url 'expenses:card_export_pdf_other'   as dl_pdf_url %}
+                            {% url 'expenses:card_export_excel_other' as dl_xls_url %}
                             {% endif %}
                             <div class="card-dl-menu" hidden
                                  style="position:absolute;top:32px;right:0;background:#fff;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 10px 24px rgba(15,23,42,.14);z-index:30;min-width:160px;padding:6px 0;">
-                                <a href="{{ _dl_pdf_url }}?from_date={{ range_start|date:'Y-m-d' }}&to_date={{ range_end|date:'Y-m-d' }}"
+                                <a href="{{ dl_pdf_url }}?from_date={{ range_start|date:'Y-m-d' }}&to_date={{ range_end|date:'Y-m-d' }}"
                                    class="card-dl-link"
                                    style="display:block;padding:8px 14px;font-size:12px;font-weight:700;color:#0f172a;text-decoration:none;">Download PDF</a>
-                                <a href="{{ _dl_xls_url }}?from_date={{ range_start|date:'Y-m-d' }}&to_date={{ range_end|date:'Y-m-d' }}"
+                                <a href="{{ dl_xls_url }}?from_date={{ range_start|date:'Y-m-d' }}&to_date={{ range_end|date:'Y-m-d' }}"
                                    class="card-dl-link"
                                    style="display:block;padding:8px 14px;font-size:12px;font-weight:700;color:#0f172a;text-decoration:none;">Download Excel</a>
                             </div>
