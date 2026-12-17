@@ -1039,9 +1039,23 @@ def income_add(request):
         income.user     = request.user
         income.admin_id = admin_id
         income.is_salary = False
-        income.location_site = _normalize_site_or_office(
-            income.admin_id, income.location_site, request.user,
+        from finance.services.site_cards import (
+            normalize_site_input, resolve_real_site_name,
         )
+        raw_site = income.location_site
+        canonical = resolve_real_site_name(income.admin_id, raw_site)
+        if not canonical:
+            msg = ('Please pick a site from the Projects list.'
+                   if normalize_site_input(raw_site)
+                   else 'Please pick a site.')
+            if ajax:
+                return JsonResponse({
+                    'success': False, 'message': msg,
+                    'errors': {'location_site': [msg]},
+                }, status=400)
+            messages.error(request, msg)
+            return redirect('income:list')
+        income.location_site = canonical
         income.save()
         _ensure_location_site(
             get_admin_id(request.user),
@@ -1202,9 +1216,23 @@ def income_edit(request, pk):
         # panel from silently flipping a salary row into a regular row.
         if 'is_salary' in request.POST:
             income.is_salary = _parse_is_salary(request.POST)
-        income.location_site = _normalize_site_or_office(
-            income.admin_id, income.location_site, request.user,
+        from finance.services.site_cards import (
+            normalize_site_input, resolve_real_site_name,
         )
+        raw_site = income.location_site
+        canonical = resolve_real_site_name(income.admin_id, raw_site)
+        if not canonical:
+            msg = ('Please pick a site from the Projects list.'
+                   if normalize_site_input(raw_site)
+                   else 'Please pick a site.')
+            if ajax:
+                return JsonResponse({
+                    'success': False, 'message': msg,
+                    'errors': {'location_site': [msg]},
+                }, status=400)
+            messages.error(request, msg)
+            return redirect('income:list')
+        income.location_site = canonical
         income.save()
         _ensure_location_site(
             get_admin_id(request.user),

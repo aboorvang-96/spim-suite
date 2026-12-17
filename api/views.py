@@ -2191,6 +2191,11 @@ def mobile_hr_income_list(request):
     income = form.save(commit=False)
     income.user     = creator
     income.admin_id = hr_admin_id
+    # Normalise site input on the server. Mobile may send the raw value the
+    # user typed, including a "CLIENT / SITE" display label or "(No Site)";
+    # strip those down to the bare site name before persisting.
+    from finance.services.site_cards import normalize_site_input
+    income.location_site = normalize_site_input(income.location_site)
     income.save()
     _ensure_location_site(hr_admin_id, income.location_site, creator)
 
@@ -2258,6 +2263,8 @@ def mobile_hr_income_detail(request, pk):
 
     income = form.save(commit=False)
     income.admin_id = hr_admin_id  # never let the payload widen scope
+    from finance.services.site_cards import normalize_site_input
+    income.location_site = normalize_site_input(income.location_site)
     income.save()
     _ensure_location_site(hr_admin_id, income.location_site, creator)
 
@@ -2420,6 +2427,10 @@ def mobile_hr_expense_list(request):
     t.user     = creator
     t.type     = 'expense'
     t.admin_id = hr_admin_id
+    # Normalise the site string on the server before persisting; mobile
+    # payload may still carry a display label or "(No Site)".
+    from finance.services.site_cards import normalize_site_input
+    t.location_site = normalize_site_input(t.location_site)
     t.save()
     # Auto-register the LocationSite so it shows up in Suite dropdowns —
     # same behavior as finance.add_transaction.
@@ -2500,6 +2511,8 @@ def mobile_hr_expense_detail(request, pk):
     obj = form.save(commit=False)
     obj.type     = 'expense'
     obj.admin_id = hr_admin_id  # never let the payload widen scope
+    from finance.services.site_cards import normalize_site_input
+    obj.location_site = normalize_site_input(obj.location_site)
     obj.save()
     if obj.location_site:
         name = obj.location_site.strip()

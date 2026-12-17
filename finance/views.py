@@ -478,15 +478,16 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
 def _dynamic_site_options(admin_id, month_yyyy_mm=None, exact_date=None):
     """Site NAMES to surface in the Expense-page site filter dropdown.
 
-    Scope is EITHER a single date (`exact_date`, higher priority) OR a
-    month string 'YYYY-MM'. Union of names from:
-      * attendance.AttendanceRecord.site (CharField, mobile back-compat)
-      * attendance.AttendanceRecord.site_ref.name (FK on projects.Site)
-      * projects.WorkLog.site.name (FK on projects.Site)
-      * distinct non-empty Transaction.location_site strings (legacy)
+    Projects-only: names come solely from projects.Site rows the tenant
+    actually used in the scope — via attendance.site_ref (FK), machine
+    parent site (FK), WorkLog.site (FK), or a Transaction.location_site
+    string that matches a projects.Site name case-insensitively. Free-text
+    attendance / transaction site labels that have no matching
+    projects.Site row never appear.
 
-    Returns [{'name': <display>}] deduped on lower(name), sorted by name.
-    Returns [] when scope is empty (no date, no month).
+    Scope is EITHER a single date (`exact_date`, higher priority) OR a
+    month string 'YYYY-MM'. Returns [{'name': <display>}] sorted A→Z, or
+    [] when scope is empty.
     """
     if not exact_date and not month_yyyy_mm:
         return []
@@ -496,7 +497,21 @@ def _dynamic_site_options(admin_id, month_yyyy_mm=None, exact_date=None):
             return qs.filter(**{date_field: exact_date})
         return qs.filter(**{f"{date_field}__startswith": month_yyyy_mm})
 
-    names = set()
+    # Canonical projects.Site names for this tenant (lower → display).
+    try:
+        from projects.models import Site as ProjSite
+        canon = {
+            n.strip().lower(): n.strip()
+            for n in ProjSite.objects.filter(admin_id=admin_id)
+                .values_list('name', flat=True)
+            if n
+        }
+    except Exception:  # noqa: BLE001
+        canon = {}
+    if not canon:
+        return []
+
+    keys = set()
 
     try:
         from attendance.models import AttendanceRecord
@@ -504,14 +519,14 @@ def _dynamic_site_options(admin_id, month_yyyy_mm=None, exact_date=None):
             AttendanceRecord.objects.filter(admin_id=admin_id),
             'date',
         )
-        for n in att_qs.exclude(site__isnull=True).exclude(site='') \
-                       .values_list('site', flat=True).distinct():
-            if n:
-                names.add(n.strip())
         for n in att_qs.filter(site_ref__isnull=False) \
                        .values_list('site_ref__name', flat=True).distinct():
-            if n:
-                names.add(n.strip())
+            if n and n.strip().lower() in canon:
+                keys.add(n.strip().lower())
+        for n in att_qs.filter(machine__isnull=False, machine__site__isnull=False) \
+                       .values_list('machine__site__name', flat=True).distinct():
+            if n and n.strip().lower() in canon:
+                keys.add(n.strip().lower())
     except Exception:  # noqa: BLE001
         pass
 
@@ -521,8 +536,8 @@ def _dynamic_site_options(admin_id, month_yyyy_mm=None, exact_date=None):
             WorkLog.objects.filter(admin_id=admin_id, site__isnull=False),
             'date',
         ).values_list('site__name', flat=True).distinct():
-            if n:
-                names.add(n.strip())
+            if n and n.strip().lower() in canon:
+                keys.add(n.strip().lower())
     except Exception:  # noqa: BLE001
         pass
 
@@ -530,16 +545,11 @@ def _dynamic_site_options(admin_id, month_yyyy_mm=None, exact_date=None):
         Transaction.objects.filter(admin_id=admin_id), 'date',
     ).exclude(location_site__isnull=True).exclude(location_site='') \
      .values_list('location_site', flat=True).distinct():
-        if n:
-            names.add(n.strip())
+        if n and n.strip().lower() in canon:
+            keys.add(n.strip().lower())
 
-    dedup = {}
-    for n in names:
-        key = n.lower()
-        if key and key not in dedup:
-            dedup[key] = n
     return sorted(
-        ({'name': v} for v in dedup.values()),
+        ({'name': canon[k]} for k in keys),
         key=lambda o: o['name'].lower(),
     )
 
@@ -1290,12 +1300,29 @@ def transaction_list(request):
     # Available cycles for the top filter dropdown AND every per-card
     # cycle picker (they share the same list).
     available_cycles = _available_cycles(n=8)
-    active_cycle_key = f"{cycle_start.isoformat()}_{cycle_end.isoformat()}"
+    active_cycle_key = f"{_range_start.isoformat()}_{_range_end.isoformat()}"
     current_cycle_month_key = get_salary_cycle(today_ist())['month_key']
 
     # Human label for the active From/To range — shown in the "THIS CYCLE"
     # tile and the info banner instead of a fixed salary-cycle label.
     _range_label = _cycle_label(_range_start, _range_end)
+
+    # When the From/To range doesn't line up with any of the standard
+    # 26→25 cycles, surface a "Custom" option in the dropdown so the
+    # picker's selected label matches what the page is actually showing.
+    _cycle_match = next(
+        (c for c in available_cycles
+         if c['start'] == _range_start and c['end'] == _range_end),
+        None,
+    )
+    if _cycle_match is None:
+        custom_entry = {
+            'start': _range_start,
+            'end':   _range_end,
+            'label': f"Custom ({_range_label})",
+            'key':   active_cycle_key,
+        }
+        available_cycles = [custom_entry] + available_cycles
 
     return render(request, 'finance/list.html', {
         'transactions':        transactions_list,
@@ -1368,10 +1395,27 @@ def add_transaction(request):
         t.user     = request.user
         t.type     = 'expense'
         t.admin_id = get_admin_id(request.user)
-        # ONE shared create path (also used by Income): registers a new
-        # site in projects.Site + LocationSite; "(No Site)" → ''.
-        from finance.services.site_cards import ensure_site
-        t.location_site = ensure_site(t.admin_id, t.location_site, request.user)
+        # Web add: site must be a real projects.Site for this tenant. The
+        # raw value is normalised (strips "CLIENT / " labels and "(No Site)"
+        # literals) before lookup; a mismatch is rejected rather than
+        # auto-created, which is how junk sites used to enter the system.
+        from finance.services.site_cards import (
+            normalize_site_input, resolve_real_site_name,
+        )
+        raw_site = t.location_site
+        canonical = resolve_real_site_name(t.admin_id, raw_site)
+        if not canonical:
+            msg = ('Please pick a site from the Projects list.'
+                   if normalize_site_input(raw_site)
+                   else 'Please pick a site.')
+            if ajax:
+                return JsonResponse({
+                    'success': False, 'message': msg,
+                    'errors': {'location_site': [msg]},
+                }, status=400)
+            messages.error(request, msg)
+            return redirect('expenses:list')
+        t.location_site = canonical
         t.save()
         if ajax:
             d = _expense_to_dict(t)
@@ -1408,8 +1452,23 @@ def edit_transaction(request, pk):
         obj.user     = request.user
         obj.type     = 'expense'
         obj.admin_id = get_admin_id(request.user)
-        from finance.services.site_cards import ensure_site
-        obj.location_site = ensure_site(obj.admin_id, obj.location_site, request.user)
+        from finance.services.site_cards import (
+            normalize_site_input, resolve_real_site_name,
+        )
+        raw_site = obj.location_site
+        canonical = resolve_real_site_name(obj.admin_id, raw_site)
+        if not canonical:
+            msg = ('Please pick a site from the Projects list.'
+                   if normalize_site_input(raw_site)
+                   else 'Please pick a site.')
+            if ajax:
+                return JsonResponse({
+                    'success': False, 'message': msg,
+                    'errors': {'location_site': [msg]},
+                }, status=400)
+            messages.error(request, msg)
+            return redirect('expenses:list')
+        obj.location_site = canonical
         obj.save()
         if ajax:
             d = _expense_to_dict(obj)
@@ -1662,7 +1721,7 @@ def _export_data(request):
     from decimal import Decimal as _D
     from finance.services.salary_ledger import salary_lines
     from finance.services.site_cards import (
-        NO_SITE_LABEL, build_site_ledger, site_key,
+        OTHER_ENTRIES_LABEL, build_site_ledger, site_key,
     )
     from income.models import Income
 
@@ -1710,7 +1769,7 @@ def _export_data(request):
         g = sites.get(key)
         if g is None:
             g = sites[key] = {
-                'site': _resolver.name(raw) if key else NO_SITE_LABEL,
+                'site': _resolver.name(raw) if key else OTHER_ENTRIES_LABEL,
                 'rows': [], 'opening': _D('0'), 'credit': _D('0'),
                 'debit': _D('0'),
             }

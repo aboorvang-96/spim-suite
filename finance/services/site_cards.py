@@ -156,6 +156,10 @@ NO_SITE_VALUE = '__NO_SITE__'
 _NO_SITE_ALIASES = {'', '(no site)', NO_SITE_VALUE.lower()}
 AUTO_SAL_PREFIX = '[AUTO-SAL:'
 DEFAULT_SITE_CLIENT = 'GENERAL'
+
+# Display label for the single catch-all card that shows manual rows with
+# no site OR a site that is not in projects.Site. Rendered by build_site_cards.
+OTHER_ENTRIES_LABEL = 'Other entries'
 # Carry-forward rule, set here only. True: a cycle's surplus AND overspend
 # open the next cycle. False: only surplus carries; overspend starts at zero.
 CARRY_NEGATIVE = True
@@ -169,6 +173,62 @@ def site_key(raw):
 
 def is_no_site(raw):
     return site_key(raw) == ''
+
+
+def normalize_site_input(raw):
+    """Normalise a raw site value coming from a write path (web form, mobile
+    payload, import). Strips trailing / leading whitespace, drops the
+    "(No Site)" literal and the NO_SITE_VALUE sentinel, and unwraps any
+    "CLIENT / SITE" display label down to the bare SITE token. Never raises.
+
+    Returns the bare site name or '' for No Site. The caller decides whether
+    to accept '' (web rejects; mobile may auto-register the non-empty return
+    through ensure_site).
+    """
+    s = (raw or '').strip()
+    if not s:
+        return ''
+    if s.lower() in _NO_SITE_ALIASES:
+        return ''
+    # Unwrap "CLIENT / SITE". The label is built by projects.utils.client_site_label
+    # as "{client} / {site}" with a single " / " separator; strip the client
+    # prefix so the row stores the bare site name.
+    if ' / ' in s:
+        parts = [p.strip() for p in s.split(' / ') if p.strip()]
+        if parts:
+            s = parts[-1]
+    # A lone "—" (used as the "no client" placeholder) is noise.
+    if s == '—':
+        return ''
+    return s[:150]
+
+
+def resolve_real_site_name(admin_id, raw):
+    """Resolve a raw site string against the tenant's projects.Site table.
+
+    Returns the canonical projects.Site.name (case-fixed) when `raw`
+    (after normalize_site_input) matches an existing active or inactive
+    Site for `admin_id`. Returns '' when the normalised value is blank or
+    has no matching Site. NEVER creates. Used by web add/edit paths that
+    must reject unknown site input, and by server-side normalisation of
+    mobile payloads.
+    """
+    name = normalize_site_input(raw)
+    if not name or not admin_id:
+        return ''
+    try:
+        from projects.models import Site
+        hit = (
+            Site.objects
+            .filter(admin_id=admin_id, name__iexact=name)
+            .values_list('name', flat=True)
+            .first()
+        )
+        if hit:
+            return hit.strip()
+    except Exception:
+        pass
+    return ''
 
 
 def site_choices(admin_id, include_no_site=True):
@@ -240,9 +300,9 @@ def ensure_site(admin_id, raw, user=None):
     Never raises: on any failure the trimmed name is returned unchanged
     so the money row still saves.
     """
-    if is_no_site(raw):
+    name = normalize_site_input(raw)
+    if not name:
         return ''
-    name = (raw or '').strip()[:150]
     if not admin_id:
         return name
     from django.db import transaction
@@ -486,8 +546,17 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
         keys |= {k for k, v in ledger[field].items() if v}
     if show_no_site:
         keys.add('')
+    # Always surface the catch-all "Other entries" card when it holds any
+    # money for the cycle — regardless of the seed/worked-site restriction.
+    # This is what keeps Σ(card figures) == page totals when a row's
+    # location_site is blank or isn't in projects.Site.
+    other_has_money = any(
+        ledger[field].get('') for field in ('opening', 'credit', 'debit')
+    )
     if restrict_keys is not None:
         keys &= set(restrict_keys)
+    if other_has_money:
+        keys.add('')
 
     try:
         from projects.utils import client_site_label
@@ -502,7 +571,8 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
         if k:
             disp = seed_disp.get(k) or ledger['display'].get(k) or g.get('site') or k
         else:
-            disp = NO_SITE_LABEL
+            # Single catch-all card for No Site + unmapped rows.
+            disp = OTHER_ENTRIES_LABEL
         c = ledger['credit'].get(k, D('0'))
         d = ledger['debit'].get(k, D('0'))
         g['site'] = disp
@@ -607,7 +677,10 @@ def worked_sites_for_range(admin_id, start, end):
     except Exception:
         return []
 
-    # Fold display names to canonical Projects.Site casing when available.
+    # Only names that exist in projects.Site qualify. Attendance-only
+    # free-text labels ("v18", "SAFETY", "DRIVER", a machine code typed
+    # straight into the site field) no longer become cards or filter
+    # options. Projects.Site casing wins for display.
     try:
         from projects.models import Site as ProjSite
         canon = {
@@ -616,11 +689,9 @@ def worked_sites_for_range(admin_id, start, end):
                 .values_list('name', flat=True)
             if n
         }
-        for k in list(names):
-            if k in canon:
-                names[k] = canon[k]
+        names = {k: canon[k] for k in list(names) if k in canon}
     except Exception:
-        pass
+        names = {}
 
     return sorted(names.values(), key=lambda s: s.lower())
 

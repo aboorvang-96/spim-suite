@@ -11,43 +11,19 @@ from .models import WorkDetailSuggestion
 
 
 def sites_for_admin(admin_id, restrict_attendance_to=None):
-    """Canonical site-name list for a tenant — scope: current + previous cycle.
+    """Canonical site-name list for a tenant.
 
-    A site name is returned iff EITHER holds:
-      * projects.Site row exists for `admin_id` with `is_active=True`, OR
-      * attendance.AttendanceRecord exists for `admin_id` in the salary-
-        cycle window [previous_cycle.start .. today (IST)], whose
-        `site_ref.name` or `site` (CharField) matches.
+    SOURCE OF TRUTH: projects.Site rows for `admin_id` with `is_active=True`.
+    Attendance CharField strings and legacy Transaction.location_site values
+    are NOT read here — they were how junk labels ("v18", "SAFETY", a driver
+    name typed into the site field) used to leak into the site universe.
 
-    Salary cycle: 26th of month N-1 → 25th of month N. On 2026-08-05 the
-    current cycle is Jul 26 – Aug 25 and the previous is Jun 26 – Jul 25,
-    so the attendance window runs 2026-06-26 → 2026-08-05.
-
-    Case-insensitive dedup; Projects.Site casing wins collisions (loaded
-    first). Sorted A→Z. Blank / whitespace-only entries are dropped.
-    Returns list[str].
+    Case-insensitive dedup; sorted A→Z. Blank / whitespace-only entries are
+    dropped. Returns list[str].
 
     `restrict_attendance_to` is accepted for signature compatibility but
-    IGNORED — the scope is fixed with no manual override, per product spec.
-
-    Does NOT read Transaction.location_site or Income.location_site.
+    IGNORED — the attendance leg no longer feeds this helper.
     """
-    from datetime import timedelta
-
-    from accounts.date_utils import today_ist
-    from accounts.cycle_utils import get_salary_cycle
-
-    today = today_ist()
-    # Current cycle contains today. Previous cycle = the one containing
-    # (current.start - 1 day), i.e. the 25th of the month before current
-    # starts. This derives 'previous' from get_salary_cycle alone; the
-    # module's get_previous_cycle is day-insensitive and returns the
-    # cycle ending in `today`'s calendar month, which does NOT equal the
-    # cycle before the current one for early-month dates.
-    current = get_salary_cycle(today)
-    previous = get_salary_cycle(current['start'] - timedelta(days=1))
-    window_start = previous['start']
-
     canonical = {}
 
     def _add(name):
@@ -60,8 +36,6 @@ def sites_for_admin(admin_id, restrict_attendance_to=None):
         if k not in canonical:
             canonical[k] = n
 
-    # Projects.Site — only rows flagged active. Loaded first so their
-    # casing wins any collision with an attendance-only spelling.
     try:
         from .models import Site as ProjSite
         for n in (
@@ -73,44 +47,19 @@ def sites_for_admin(admin_id, restrict_attendance_to=None):
     except Exception:
         pass
 
-    # Attendance — window is [previous cycle start .. today], inclusive.
-    try:
-        from attendance.models import AttendanceRecord
-        att = AttendanceRecord.objects.filter(
-            admin_id=admin_id,
-            date__gte=window_start,
-            date__lte=today,
-        )
-        for n in (
-            att.exclude(site__isnull=True).exclude(site='')
-               .values_list('site', flat=True).distinct()
-        ):
-            _add(n)
-        for n in (
-            att.filter(site_ref__isnull=False)
-               .values_list('site_ref__name', flat=True).distinct()
-        ):
-            _add(n)
-    except Exception:
-        pass
-
     return sorted(canonical.values(), key=lambda s: s.lower())
 
 
 def client_sites_for_admin(admin_id):
     """Client/Site rich list for a tenant.
 
-    Union source:
-      * projects.Site rows (join to ProjectClient) — active only, source of
-        truth for casing.
-      * Orphan site names from attendance.AttendanceRecord (site CharField
-        or site_ref.name) that don't have a matching projects.Site row —
-        client_name defaults to '—', site_id None.
+    Source: projects.Site rows (join to ProjectClient) — active only.
+    Attendance-only orphan names are no longer surfaced here; adding a site
+    is a Projects-module action.
 
-    Case-insensitive dedup on site_name; Projects.Site casing wins. Sorted
-    by label. Returns:
+    Case-insensitive dedup on site_name. Sorted by label. Returns:
         [{'client_name': str, 'site_name': str, 'label': 'CLIENT / SITE',
-          'site_id': int|None}, ...]
+          'site_id': int}, ...]
     """
     from .models import Site as ProjSite
 
@@ -136,37 +85,6 @@ def client_sites_for_admin(admin_id):
                 'site_name':   name,
                 'label':       f"{client_name} / {name}",
                 'site_id':     r['id'],
-            }
-    except Exception:
-        pass
-
-    try:
-        from attendance.models import AttendanceRecord
-        att = AttendanceRecord.objects.filter(admin_id=admin_id)
-        raw_names = set()
-        for n in (
-            att.exclude(site__isnull=True).exclude(site='')
-               .values_list('site', flat=True).distinct()
-        ):
-            if n:
-                raw_names.add(n.strip())
-        for n in (
-            att.filter(site_ref__isnull=False)
-               .values_list('site_ref__name', flat=True).distinct()
-        ):
-            if n:
-                raw_names.add(n.strip())
-        for name in raw_names:
-            if not name:
-                continue
-            key = name.lower()
-            if key in canonical:
-                continue
-            canonical[key] = {
-                'client_name': '—',
-                'site_name':   name,
-                'label':       f"— / {name}",
-                'site_id':     None,
             }
     except Exception:
         pass
