@@ -821,23 +821,55 @@ def salary_tab(request):
 
 # ═════════ Monthly Register — per-employee salary for the Salary column ═════
 # The Monthly Attendance Register's download adds a per-row Salary and a
-# Total Salary footer. Numbers come from the one authoritative helper
-# (employees.views.compute_daily_salary_for_attendance) so the register
-# never diverges from Salary Management. Admin-only; silently 403 for
-# everyone else so the download skips the column.
+# Total Salary footer. The numbers come from the ONE shared helper used
+# by the Salary Management dashboard and its PDF/Excel exports
+# (employees.salary_data.employee_cycle_net_pay for a full 26→25 cycle,
+# employee_range_attendance_earnings otherwise) so the register never
+# diverges from Salary Management.
+#
+# Root cause of the 346,131.78 vs 350,966.67 mismatch fixed here:
+# the previous implementation summed compute_daily_salary_for_attendance
+# per attendance row. That helper looks up the cycle for each record
+# individually via get_cycle_ending_in_month(att.date). For the
+# 26 Nov → 25 Dec 2026 cycle (30 days) it mis-routed Nov 26–30 records
+# into the Oct 26 → Nov 25 cycle (31 days), so those 5 days used the
+# wrong /31 divisor while Dec 1–25 correctly used /30. Salary Management
+# computes on the whole cycle at once (single divisor), so it never hits
+# the boundary. Doing the same here lines the two totals up exactly.
+#
+# The attendance → auto-salary-expense sync in attendance/signals.py
+# still routes through compute_daily_salary_for_attendance per row and
+# has the same calendar-month-divisor behaviour, so the posted "AUTO-SAL"
+# expense rows can drift from Salary Management's cycle total at a cycle
+# boundary. Left alone per spec.
+#
+# Admin-only; silently 403 for non-admins so the download skips the
+# Salary column entirely for everyone else.
 @login_required
 def register_salary(request):
-    """Return per-employee attendance-based salary over [from, to] (IST).
+    """Return per-employee salary for the Monthly Attendance Register's
+    Salary column, matching Salary Management 1:1.
 
     GET params:
       from=YYYY-MM-DD, to=YYYY-MM-DD (required)
 
     Response:
-      {success: True, rows: [{empId, empPk, salary}], total: "X.XX"}
+      {
+        success: True,
+        is_full_cycle: bool,      # True for a canonical 26→25 cycle
+        note: str,                # disclaimer under Total Salary, if any
+        rows: [{empId, empPk, salary}],
+        total: "X.XX"
+      }
     """
     from accounts.date_utils import today_ist
-    from employees.views import compute_daily_salary_for_attendance
-    from decimal import Decimal as _D
+    from employees.models import Employee
+    from employees.salary_data import (
+        is_full_26_to_25_cycle,
+        employee_cycle_net_pay,
+        employee_range_attendance_earnings,
+    )
+    from decimal import Decimal as _D, ROUND_HALF_UP
 
     if not bool(getattr(request.user, 'is_admin', False)):
         return HttpResponseForbidden('Admin only')
@@ -858,40 +890,46 @@ def register_salary(request):
     if start > today:
         start = today
     if end < start:
-        return JsonResponse({'success': True, 'rows': [], 'total': '0.00'})
+        return JsonResponse({
+            'success': True, 'is_full_cycle': False, 'note': '',
+            'rows': [], 'total': '0.00',
+        })
 
-    # Pull every attendance row for this tenant in [start, end]. For each
-    # row we call compute_daily_salary_for_attendance, the same helper the
-    # Salary dashboard uses — including resolve_cycle_rate's monthly
-    # SalaryUpdate snapshot fallback. No Site/Machine filter here: Salary
-    # is always "full period, all sites" per the spec.
-    qs = (
-        AttendanceRecord.objects
-        .filter(employee__admin_id=admin_id, date__gte=start, date__lte=end)
-        .select_related('employee')
-    )
-    per_emp = {}  # emp.pk → {empId, empPk, total: Decimal}
-    for att in qs.iterator():
-        emp = att.employee
-        amt = compute_daily_salary_for_attendance(att) or _D('0.00')
-        slot = per_emp.setdefault(emp.pk, {
+    full_cycle = is_full_26_to_25_cycle(start, end)
+
+    def _q(x):
+        return _D(str(x or 0)).quantize(_D('0.01'), rounding=ROUND_HALF_UP)
+
+    rows_out = []
+    grand = _D('0.00')
+    # Iterate EVERY employee under this tenant (vehicles included, since
+    # the Employee row carries is_vehicle=True — Salary Management counts
+    # them in Total Payout the same way). Employees with no attendance
+    # records in the window still appear so the two totals line up: for a
+    # full cycle they get the monthly "no attendance → full salary" fall-
+    # back that _compute_attendance_breakdown applies; for a partial
+    # range they correctly show ₹0.
+    for emp in Employee.objects.filter(admin_id=admin_id):
+        if full_cycle:
+            amt = employee_cycle_net_pay(emp, end)
+        else:
+            amt = employee_range_attendance_earnings(emp, start, end)
+        amt = _q(amt)
+        rows_out.append({
             'empId':  emp.employee_id or '',
             'empPk':  emp.pk,
-            'total':  _D('0.00'),
+            'salary': f"{amt:.2f}",
         })
-        slot['total'] += amt
+        grand += amt
 
-    rows = [
-        {
-            'empId':  v['empId'],
-            'empPk':  v['empPk'],
-            'salary': f"{v['total'].quantize(_D('0.01')):.2f}",
-        }
-        for v in per_emp.values()
-    ]
-    grand = sum((v['total'] for v in per_emp.values()), _D('0.00'))
+    note = ('' if full_cycle
+            else 'Partial / non-cycle range: attendance earnings only, '
+                 'at base × paid days / 30. No OT, advance, PF or food.')
+
     return JsonResponse({
-        'success': True,
-        'rows':    rows,
-        'total':   f"{grand.quantize(_D('0.01')):.2f}",
+        'success':       True,
+        'is_full_cycle': full_cycle,
+        'note':          note,
+        'rows':          rows_out,
+        'total':         f"{grand:.2f}",
     })
