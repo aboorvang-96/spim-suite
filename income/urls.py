@@ -7,6 +7,11 @@ urlpatterns = [
     path('', views.income_list, name='list'),
     path('add/', views.income_add, name='add'),
     path('export/csv/', views.income_export_csv, name='export_csv'),
+    # Per-site Income card downloads
+    path('card/<str:site_key>/pdf/',   views.export_income_card_pdf,   name='card_export_pdf'),
+    path('card/<str:site_key>/excel/', views.export_income_card_excel, name='card_export_excel'),
+    path('card/_other/pdf/',           views.export_income_card_pdf,   {'site_key': ''}, name='card_export_pdf_other'),
+    path('card/_other/excel/',         views.export_income_card_excel, {'site_key': ''}, name='card_export_excel_other'),
     path('<int:pk>/edit/', views.income_edit, name='edit'),
     path('<int:pk>/delete/', views.income_delete, name='delete'),
     path('bulk-delete-by-sites/', views.delete_incomes_by_sites, name='delete_incomes_by_sites'),

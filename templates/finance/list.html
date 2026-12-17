@@ -444,16 +444,23 @@
     <section class="filter-toolbar-v5">
         <form method="get" class="filter-form-v5" id="expFilterForm">
 
-            <!-- 0. Cycle picker — page-wide scope. Auto-submits on change so
-                 users don't have to hit Apply for the common case. -->
-            <select name="cycle" id="expFilterCycle"
-                    class="filter-control-v5" style="width:210px;"
-                    onchange="this.form.submit()"
-                    title="Salary cycle window (26th → 25th)">
-                {% for c in available_cycles %}
-                <option value="{{ c.key }}"{% if c.key == active_cycle_key %} selected{% endif %}>{{ c.label }}</option>
-                {% endfor %}
-            </select>
+            <!-- 0. Month Year picker — page-wide scope.
+                 Auto-submits on change: From = 1st of month, To = month
+                 end (clamped to today for the current month). When From/To
+                 don't match a calendar month or month-to-date, the input
+                 renders empty and the "Custom" label is shown. -->
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <label for="expFilterMonthYear"
+                       style="font-size:9px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.05em;margin:0;">Month Year</label>
+                <input type="month" name="month" id="expFilterMonthYear"
+                       value="{{ selected_month|default:'' }}"
+                       max="{{ today_ist_month }}"
+                       class="filter-control-v5" style="width:160px;"
+                       onchange="document.querySelector('input[name=from_date]').value=''; document.querySelector('input[name=to_date]').value=''; this.form.submit();"
+                       title="Pick a month (Custom when From/To don't match)">
+                <span id="expFilterMonthCustom"
+                      style="display:{% if not selected_month %}inline-block{% else %}none{% endif %};font-size:10px;font-weight:800;color:#b45309;background:#fef3c7;border:1px solid #fde68a;padding:3px 7px;border-radius:999px;">Custom</span>
+            </div>
 
             <!-- Salary Expenses toggle removed (2026-12): salary is only
                  viewable from Attendance Register > Salary. -->
@@ -499,14 +506,7 @@
                        title="To date (inclusive)">
             </div>
 
-            <!-- 7. Month (fallback when From/To empty) -->
-            <input type="month" name="month" id="expFilterMonth"
-                   value="{{ filters.month|default:'' }}"
-                   max="{{ today_ist_iso|slice:':7' }}"
-                   class="filter-control-v5{% if filters.from_date or filters.to_date %} month-disabled{% endif %}"
-                   style="width:140px;"
-                   {% if filters.from_date or filters.to_date %}disabled aria-disabled="true"{% endif %}
-                   title="Salary cycle ending in this month, 26th to 25th (ignored when From/To is set)">
+            <!-- 7. Month Year picker is above (slot 0); this slot is intentionally empty. -->
 
             <!-- 8. Apply + 9. Clear -->
             <div style="display:flex;gap:8px;flex-shrink:0;margin-left:auto;">
@@ -931,9 +931,30 @@
                                style="width:18px;height:18px;accent-color:#dc2626;cursor:pointer;">
                     </label>
                     <h3 class="site-card-title">{{ group.label|default:group.site }}</h3>
-                    <div class="site-card-header-actions" style="display:inline-flex;gap:8px;align-items:center;flex:0 0 auto;">
+                    <div class="site-card-header-actions" style="display:inline-flex;gap:8px;align-items:center;flex:0 0 auto;position:relative;">
                         <button type="button" class="btn-action-v5 edit site-card-view-btn" data-view-site="{{ group.site_key }}"
                                 style="height:28px;padding:0 10px;font-size:10px;">View</button>
+                        <div class="card-dl-wrap" style="position:relative;">
+                            <button type="button" class="btn-action-v5 card-dl-btn"
+                                    style="height:28px;padding:0 10px;font-size:10px;background:#0f172a;color:#fff;border-color:#0f172a;"
+                                    data-dl-site="{{ group.site_key }}">Download ▾</button>
+                            {% if group.site_key %}
+                            {% url 'expenses:card_export_pdf'   site_key=group.site_key as _dl_pdf_url %}
+                            {% url 'expenses:card_export_excel' site_key=group.site_key as _dl_xls_url %}
+                            {% else %}
+                            {% url 'expenses:card_export_pdf_other'   as _dl_pdf_url %}
+                            {% url 'expenses:card_export_excel_other' as _dl_xls_url %}
+                            {% endif %}
+                            <div class="card-dl-menu" hidden
+                                 style="position:absolute;top:32px;right:0;background:#fff;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 10px 24px rgba(15,23,42,.14);z-index:30;min-width:160px;padding:6px 0;">
+                                <a href="{{ _dl_pdf_url }}?from_date={{ range_start|date:'Y-m-d' }}&to_date={{ range_end|date:'Y-m-d' }}"
+                                   class="card-dl-link"
+                                   style="display:block;padding:8px 14px;font-size:12px;font-weight:700;color:#0f172a;text-decoration:none;">Download PDF</a>
+                                <a href="{{ _dl_xls_url }}?from_date={{ range_start|date:'Y-m-d' }}&to_date={{ range_end|date:'Y-m-d' }}"
+                                   class="card-dl-link"
+                                   style="display:block;padding:8px 14px;font-size:12px;font-weight:700;color:#0f172a;text-decoration:none;">Download Excel</a>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -995,43 +1016,64 @@
                                     </tr>
                                 </thead>
                                 <tbody class="site-detail-tbody">
-                                    {% for row in group.card_rows %}
                                     {% comment %}
-                                       One row per (site, date): that day's income on the left,
-                                       its expenses on the right. The Credit / From / To cells
-                                       are read-only and no inline-edit JS touches them; income
-                                       is edited in the Income module through the link. Each
-                                       category cell is the sum of that day's records in that
-                                       category; a cell backed by more than one record
-                                       (data-count > 1) is read-only in edit mode. Saved via
-                                       expenses:save_day.
+                                       ONE ROW PER ENTRY — 17 entries render as 17 rows.
+                                       Entries are sorted oldest first (date, then id).
+                                       Each row is either a single Income entry (credit + from
+                                       + to populated, category cells em-dashed) or a single
+                                       Expense entry (category column = its own; other category
+                                       cells em-dashed). Inline Edit/Del on an Expense row
+                                       targets that single pk via save_expense_day; Income rows
+                                       link out to the Income module.
                                     {% endcomment %}
-                                    {% with d=row.day %}
-                                    <tr class="account-detail-row site-month-row site-day-row"
-                                        data-month="{{ d.date|date:'Y-m' }}"
-                                        data-date="{{ d.date|date:'Y-m-d' }}"
-                                        data-pks="{{ d.pks_csv }}"
-                                        data-remarks="{{ d.remarks }}">
-                                        <td class="cell-date">{{ d.date|date:"d M, Y" }}</td>
-                                        <td class="credit income-cell">{% if row.incomes %}+₹{{ row.credit|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td class="income-cell">{% for inc in row.incomes %}<div>{{ inc.from_account }}</div>{% empty %}—{% endfor %}</td>
-                                        <td class="income-cell">{% for inc in row.incomes %}<div>{{ inc.to_account }}</div>{% empty %}—{% endfor %}</td>
-                                        {% for c in d.cat_list %}<td class="cat-cell" data-cat="{{ c.key }}" data-amount="{% if c.count %}{{ c.amount|stringformat:'s' }}{% endif %}" data-count="{{ c.count }}">{% if c.count %}-₹{{ c.amount|floatformat:2 }}{% if c.count > 1 %} <span class="cat-multi" title="{{ c.count }} separate entries">×{{ c.count }}</span>{% endif %}{% endif %}</td>{% endfor %}
-                                        <td class="cell-remarks">{{ d.remarks|default:"-" }}</td>
+                                    {% for r in group.entry_rows %}
+                                    {% if r.kind == 'income' %}
+                                    <tr class="account-detail-row site-month-row site-day-row site-income-row"
+                                        data-month="{{ r.date|date:'Y-m' }}"
+                                        data-date="{{ r.date|date:'Y-m-d' }}"
+                                        data-income-id="{{ r.id }}">
+                                        <td class="cell-date">{{ r.date|date:"d M, Y" }}</td>
+                                        <td class="credit income-cell">+₹{{ r.amount|floatformat:2 }}</td>
+                                        <td class="income-cell">{{ r.from_account|default:"—" }}</td>
+                                        <td class="income-cell">{{ r.to_account|default:"—" }}</td>
+                                        <td class="cat-cell income-cell">—</td>
+                                        <td class="cat-cell income-cell">—</td>
+                                        <td class="cat-cell income-cell">—</td>
+                                        <td class="cat-cell income-cell">—</td>
+                                        <td class="cat-cell income-cell">—</td>
+                                        <td class="cat-cell income-cell">—</td>
+                                        <td class="cell-remarks">—</td>
                                         <td style="text-align:center;white-space:nowrap;">
-                                            {% if d.count %}
-                                            <button type="button" class="btn-action-mini edit row-edit-btn">Edit</button>
-                                            <button type="button" class="btn-action-mini delete row-day-delete-btn">Del</button>
-                                            {% else %}
-                                            <button type="button" class="btn-action-mini edit row-edit-btn">Add expense</button>
-                                            {% endif %}
-                                            {% for inc in row.incomes %}
-                                            <a href="{% url 'income:list' %}?edit_income={{ inc.id }}"
-                                               style="display:block;font-size:10px;font-weight:800;color:#2563eb;margin-top:4px;">Edit in Income</a>
-                                            {% endfor %}
+                                            <a href="{% url 'income:list' %}?edit_income={{ r.id }}"
+                                               class="btn-action-mini edit"
+                                               style="text-decoration:none;font-size:10px;">Edit in Income</a>
                                         </td>
                                     </tr>
-                                    {% endwith %}
+                                    {% else %}
+                                    <tr class="account-detail-row site-month-row site-day-row site-expense-row"
+                                        data-month="{{ r.date|date:'Y-m' }}"
+                                        data-date="{{ r.date|date:'Y-m-d' }}"
+                                        data-pks="{{ r.id }}"
+                                        data-expense-id="{{ r.id }}"
+                                        data-expense-cat="{{ r.category }}"
+                                        data-remarks="{{ r.remarks }}">
+                                        <td class="cell-date">{{ r.date|date:"d M, Y" }}</td>
+                                        <td class="credit income-cell">—</td>
+                                        <td class="income-cell">—</td>
+                                        <td class="income-cell">—</td>
+                                        <td class="cat-cell" data-cat="food"    data-amount="{% if r.category == 'food'    %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'food'    %}1{% else %}0{% endif %}">{% if r.category == 'food'    %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="room"    data-amount="{% if r.category == 'room'    %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'room'    %}1{% else %}0{% endif %}">{% if r.category == 'room'    %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="diesel"  data-amount="{% if r.category == 'diesel'  %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'diesel'  %}1{% else %}0{% endif %}">{% if r.category == 'diesel'  %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="travel"  data-amount="{% if r.category == 'travel'  %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'travel'  %}1{% else %}0{% endif %}">{% if r.category == 'travel'  %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="ticket"  data-amount="{% if r.category == 'ticket'  %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'ticket'  %}1{% else %}0{% endif %}">{% if r.category == 'ticket'  %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="other"   data-amount="{% if r.category == 'other'   %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'other'   %}1{% else %}0{% endif %}">{% if r.category == 'other'   %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cell-remarks">{{ r.remarks|default:"—" }}</td>
+                                        <td style="text-align:center;white-space:nowrap;">
+                                            <button type="button" class="btn-action-mini edit row-edit-btn">Edit</button>
+                                            <button type="button" class="btn-action-mini delete row-day-delete-btn">Del</button>
+                                        </td>
+                                    </tr>
+                                    {% endif %}
                                     {% empty %}
                                     <tr class="empty-row"><td colspan="12" style="text-align:center;color:#94a3b8;padding:20px;">No entries yet for this site.</td></tr>
                                     {% endfor %}
@@ -2605,11 +2647,40 @@
         initCardMonthSummaries();
         applySiteAccentColors();
         reopenSavedCard();
+        initCardDownloadMenus();
       });
     } else {
       initCardMonthSummaries();
       applySiteAccentColors();
       reopenSavedCard();
+      initCardDownloadMenus();
+    }
+
+    // Per-card Download dropdown (PDF / Excel). Click opens; outside click
+    // closes. Each card carries two prebuilt URLs (filters already baked
+    // into the href) so the menu is pure DOM state.
+    function initCardDownloadMenus() {
+      if (!expenseGrid) return;
+      document.addEventListener('click', function (e) {
+        var btn = e.target.closest('.card-dl-btn');
+        if (btn) {
+          e.preventDefault();
+          var menu = btn.parentElement && btn.parentElement.querySelector('.card-dl-menu');
+          if (!menu) return;
+          // Close other open menus first.
+          document.querySelectorAll('.card-dl-menu').forEach(function (m) {
+            if (m !== menu) m.setAttribute('hidden', '');
+          });
+          if (menu.hasAttribute('hidden')) menu.removeAttribute('hidden');
+          else menu.setAttribute('hidden', '');
+          return;
+        }
+        if (!e.target.closest('.card-dl-menu')) {
+          document.querySelectorAll('.card-dl-menu').forEach(function (m) {
+            m.setAttribute('hidden', '');
+          });
+        }
+      });
     }
 
     function populateMonthPicker(panel) {

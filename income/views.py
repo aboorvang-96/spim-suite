@@ -175,27 +175,22 @@ def income_list(request):
     sites          = _clean_multi(request, 'site')
 
     month      = (request.GET.get('month') or '').strip()
-    raw_cycle  = (request.GET.get('cycle') or '').strip()
     search     = (request.GET.get('search') or '').strip()
     amount_min = (request.GET.get('amount_min') or '').strip()
     amount_max = (request.GET.get('amount_max') or '').strip()
     from_date  = _parse_iso_date(request.GET.get('from_date') or request.GET.get('date_from'))
     to_date    = _parse_iso_date(request.GET.get('to_date')   or request.GET.get('date_to'))
 
-    # Cycle / Month shortcuts fill From/To only when the user has not typed them.
-    if not (from_date or to_date):
-        if raw_cycle and '_' in raw_cycle:
-            try:
-                _s, _e = raw_cycle.split('_', 1)
-                from_date = _dt.date.fromisoformat(_s)
-                to_date = _dt.date.fromisoformat(_e)
-            except (ValueError, TypeError):
-                pass
-        elif month:
-            _first = _parse_iso_date(f'{month}-01')
-            if _first:
-                _c = get_cycle_ending_in_month(_first)
-                from_date, to_date = _c['start'], _c['end']
+    # Month Year shortcut: fills From/To with the calendar month when the
+    # user has not typed them. From = 1st, To = last day of the month.
+    if not (from_date or to_date) and month:
+        _first = _parse_iso_date(f'{month}-01')
+        if _first:
+            from_date = _first
+            if _first.month == 12:
+                to_date = _dt.date(_first.year + 1, 1, 1) - _dt.timedelta(days=1)
+            else:
+                to_date = _dt.date(_first.year, _first.month + 1, 1) - _dt.timedelta(days=1)
 
     if from_date or to_date:
         month = ''
@@ -422,7 +417,31 @@ def income_list(request):
         'cycle_net':           _cycle_net,
         'cycle_opening':       _cycle_opening,
         'cycle_range_label':   _cycle_range_label,
+        # Month-Year selector value — empty means "Custom".
+        'selected_month':      _selected_month_for_range_income(from_date, to_date),
+        'today_ist_month':     today_ist().strftime('%Y-%m'),
     })
+
+
+def _selected_month_for_range_income(start, end):
+    """See finance.views._selected_month_for_range. Income-side copy so
+    this module stays import-independent of finance.views."""
+    import datetime as _dt
+    from accounts.date_utils import today_ist as _ti
+    if not (start and end):
+        return ''
+    if start.year != end.year or start.month != end.month or start.day != 1:
+        return ''
+    if start.month == 12:
+        last_day = _dt.date(start.year + 1, 1, 1) - _dt.timedelta(days=1)
+    else:
+        last_day = _dt.date(start.year, start.month + 1, 1) - _dt.timedelta(days=1)
+    today = _ti()
+    if end == last_day:
+        return start.strftime('%Y-%m')
+    if start.year == today.year and start.month == today.month and end == today:
+        return start.strftime('%Y-%m')
+    return ''
 
 
 def _salary_cycle_expense_totals(admin_id, cycle, by_site=None):
@@ -724,7 +743,11 @@ def _group_incomes_by_site(incomes, user, seed_names=None,
         if i.date and (g['latest_date'] is None or i.date > g['latest_date']):
             g['latest_date'] = i.date
     for g in row_groups.values():
-        g['transactions'].sort(key=lambda x: (x.date or _dt.date.min), reverse=True)
+        # Oldest first (date asc, id asc) so the panel lists every entry
+        # once, in a predictable chronological order.
+        g['transactions'].sort(
+            key=lambda x: (x.date or _dt.date.min, int(x.pk or 0))
+        )
 
     return build_site_cards(
         admin_id, cycle_start, cycle_end,
@@ -1270,6 +1293,264 @@ def income_delete(request, pk):
         messages.success(request, f'Income "{title}" deleted.')
         return redirect('income:list')
     return render(request, 'income/confirm_delete.html', {'income': income})
+
+
+def _income_safe_filename(s):
+    import re
+    s = re.sub(r'[^A-Za-z0-9._-]+', '_', (s or '').strip()).strip('_')
+    return (s or 'site')[:80]
+
+
+def _income_card_export_range(request):
+    """Mirror income_list date precedence for the per-card download."""
+    import datetime as _dt
+    from accounts.date_utils import today_ist as _ti
+    from finance.views import _parse_iso_date
+    today = _ti()
+    from_date = _parse_iso_date(request.GET.get('from_date'))
+    to_date   = _parse_iso_date(request.GET.get('to_date'))
+    if from_date and to_date:
+        return min(from_date, today), min(to_date, today)
+    month = (request.GET.get('month') or '').strip()
+    if month:
+        first = _parse_iso_date(f'{month}-01')
+        if first:
+            if first.month == 12:
+                last_ = _dt.date(first.year + 1, 1, 1) - _dt.timedelta(days=1)
+            else:
+                last_ = _dt.date(first.year, first.month + 1, 1) - _dt.timedelta(days=1)
+            return first, min(last_, today)
+    if from_date:
+        return from_date, today
+    if to_date:
+        return today.replace(day=1), to_date
+    return today.replace(day=1), today
+
+
+def _income_card_rows(admin_id, site_key, start, end):
+    """Rows + figures for a single Income card export. Mirrors the card View:
+    one row per non-salary Income entry in the range, sorted (date ASC,
+    id ASC); opening/credit/debit/balance pulled from the shared ledger."""
+    from decimal import Decimal as _D
+    from finance.services.site_cards import (
+        build_range_site_ledger, OTHER_ENTRIES_LABEL,
+    )
+    from finance.services.site_resolver import get_resolver
+
+    resolver = get_resolver(admin_id)
+    skey = (site_key or '').strip().lower()
+    if skey == '':
+        disp = OTHER_ENTRIES_LABEL
+    else:
+        try:
+            from projects.models import Site as ProjSite
+            disp = (
+                ProjSite.objects
+                .filter(admin_id=admin_id, name__iexact=skey)
+                .values_list('name', flat=True)
+                .first()
+            ) or skey
+        except Exception:
+            disp = skey
+
+    qs = exclude_salary_incomes(
+        Income.objects
+        .filter(admin_id=admin_id, date__gte=start, date__lte=end)
+        .only('id', 'amount', 'date', 'description', 'location_site',
+              'from_account', 'to_account', 'remarks', 'is_salary')
+    )
+    entries = []
+    for i in qs:
+        if resolver.key(i.location_site) != skey:
+            continue
+        entries.append({
+            'date':   i.date,
+            'sort_id': int(i.pk or 0),
+            'id':     i.pk,
+            'amount': i.amount or _D('0'),
+            'from_account': i.from_account or '',
+            'to_account':   i.to_account or '',
+            'remarks':      i.remarks or i.description or '',
+        })
+    entries.sort(key=lambda r: (r['date'] or __import__('datetime').date.min, r['sort_id']))
+
+    ledger = build_range_site_ledger(admin_id, start, end)
+    opening = ledger['opening'].get(skey, _D('0'))
+    credit  = ledger['credit'].get(skey, _D('0'))
+    debit   = ledger['debit'].get(skey, _D('0'))
+    balance = opening + credit - debit
+
+    try:
+        from projects.utils import client_site_label
+        label = client_site_label(admin_id, disp) if skey else disp
+    except Exception:
+        label = disp
+
+    return {
+        'site_name': disp, 'site_label': label or disp,
+        'entries':   entries,
+        'opening':   opening, 'credit': credit,
+        'debit':     debit,   'balance': balance,
+        'start':     start,   'end':     end,
+    }
+
+
+@login_required
+def export_income_card_pdf(request, site_key=''):
+    from decimal import Decimal as _D
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    )
+    from django.http import HttpResponse
+    from django.utils.html import escape as _esc
+    from io import BytesIO
+
+    admin_id = get_admin_id(request.user)
+    start, end = _income_card_export_range(request)
+    data = _income_card_rows(admin_id, site_key, start, end)
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=landscape(A4),
+        leftMargin=10 * mm, rightMargin=10 * mm,
+        topMargin=10 * mm, bottomMargin=10 * mm,
+    )
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle('H1', parent=styles['Heading1'], fontSize=14, spaceAfter=4)
+    small = ParagraphStyle('small', parent=styles['Normal'], fontSize=8, textColor=colors.grey)
+    label = ParagraphStyle('label', parent=styles['Normal'], fontSize=9)
+
+    story = [
+        Paragraph(f'Income — {_esc(data["site_label"])}', h1),
+        Paragraph(
+            f'{data["start"].strftime("%d %b %Y")} → {data["end"].strftime("%d %b %Y")}',
+            small,
+        ),
+        Spacer(1, 6),
+        Paragraph(
+            f"Opening ₹{float(data['opening']):,.2f} &nbsp;·&nbsp; "
+            f"Credit ₹{float(data['credit']):,.2f} &nbsp;·&nbsp; "
+            f"Debit ₹{float(data['debit']):,.2f} &nbsp;·&nbsp; "
+            f"Balance ₹{float(data['balance']):,.2f}",
+            label,
+        ),
+        Spacer(1, 6),
+    ]
+
+    header = ['Date', 'From', 'To', 'Amount', 'Remarks']
+    rows = [header]
+    if not data['entries']:
+        rows.append(['No entries', '', '', '', ''])
+    else:
+        for e in data['entries']:
+            rows.append([
+                e['date'].strftime('%d %b %Y') if e['date'] else '',
+                e['from_account'] or '',
+                e['to_account'] or '',
+                f"+₹{float(e['amount']):,.2f}",
+                e['remarks'] or '',
+            ])
+    rows.append(['Totals', '', '', f"+₹{float(data['credit']):,.2f}",
+                 f"Balance ₹{float(data['balance']):,.2f}"])
+
+    tbl = Table(rows, repeatRows=1)
+    tbl.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f1f5f9')),
+        ('FONTNAME',   (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE',   (0, 0), (-1, -1), 8),
+        ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#cbd5e1')),
+        ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f8fafc')),
+        ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
+    ]))
+    story.append(tbl)
+    doc.build(story)
+
+    fname = 'income_{site}_{f}_to_{t}.pdf'.format(
+        site=_income_safe_filename(data['site_name']),
+        f=data['start'].isoformat(), t=data['end'].isoformat(),
+    )
+    resp = HttpResponse(buf.getvalue(), content_type='application/pdf')
+    resp['Content-Disposition'] = f'attachment; filename="{fname}"'
+    return resp
+
+
+@login_required
+def export_income_card_excel(request, site_key=''):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from django.http import HttpResponse
+    from io import BytesIO
+
+    admin_id = get_admin_id(request.user)
+    start, end = _income_card_export_range(request)
+    data = _income_card_rows(admin_id, site_key, start, end)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = _income_safe_filename(data['site_name'])[:31] or 'Site'
+
+    bold = Font(bold=True)
+    header_fill = PatternFill('solid', fgColor='F1F5F9')
+
+    ws['A1'] = f'Income — {data["site_label"]}'
+    ws['A1'].font = Font(bold=True, size=14)
+    ws['A2'] = f'{data["start"].strftime("%d %b %Y")} → {data["end"].strftime("%d %b %Y")}'
+
+    ws['A4'] = 'Opening'; ws['B4'] = float(data['opening'])
+    ws['A5'] = 'Credit';  ws['B5'] = float(data['credit'])
+    ws['A6'] = 'Debit';   ws['B6'] = float(data['debit'])
+    ws['A7'] = 'Balance'; ws['B7'] = float(data['balance'])
+    for r in range(4, 8):
+        ws.cell(row=r, column=1).font = bold
+        ws.cell(row=r, column=2).number_format = '#,##0.00'
+
+    header = ['Date', 'From', 'To', 'Amount', 'Remarks']
+    hdr_row = 9
+    for i, h in enumerate(header, start=1):
+        c = ws.cell(row=hdr_row, column=i, value=h)
+        c.font = bold
+        c.fill = header_fill
+
+    r = hdr_row
+    if not data['entries']:
+        r += 1
+        ws.cell(row=r, column=1, value='No entries').font = Font(italic=True, color='94A3B8')
+    else:
+        for e in data['entries']:
+            r += 1
+            ws.cell(row=r, column=1, value=(e['date'].strftime('%d %b %Y') if e['date'] else ''))
+            ws.cell(row=r, column=2, value=e['from_account'] or '')
+            ws.cell(row=r, column=3, value=e['to_account'] or '')
+            ws.cell(row=r, column=4, value=float(e['amount'])).number_format = '#,##0.00'
+            ws.cell(row=r, column=5, value=e['remarks'] or '')
+
+    r += 1
+    ws.cell(row=r, column=1, value='Totals').font = bold
+    ws.cell(row=r, column=4, value=float(data['credit'])).number_format = '#,##0.00'
+    ws.cell(row=r, column=5, value=f"Balance {float(data['balance']):,.2f}").font = bold
+    for i in range(1, 6):
+        ws.cell(row=r, column=i).font = bold
+
+    for i, w in enumerate((14, 22, 22, 14, 36), start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+
+    buf = BytesIO()
+    wb.save(buf)
+    fname = 'income_{site}_{f}_to_{t}.xlsx'.format(
+        site=_income_safe_filename(data['site_name']),
+        f=data['start'].isoformat(), t=data['end'].isoformat(),
+    )
+    resp = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    resp['Content-Disposition'] = f'attachment; filename="{fname}"'
+    return resp
 
 
 @login_required

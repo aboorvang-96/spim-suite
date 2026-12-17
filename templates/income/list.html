@@ -305,13 +305,21 @@
                title="To date (inclusive)">
       </div>
 
-      <!-- 2b. Month shortcut — optional, fills From/To when From/To are empty. -->
-      <input type="month" name="month"
-             value="{{ filters.month|default:'' }}"
-             max="{{ today_ist_iso|slice:':7' }}"
-             class="filter-control-v5"
-             style="width:148px;"
-             title="Salary cycle ending in this month (ignored when From/To is set)">
+      <!-- 2b. Month Year picker — fills From/To with the calendar month
+             (1st → month end, clamped to today for the current month).
+             Auto-submits on change; "Custom" chip shows when From/To do
+             not match a calendar month or month-to-date. -->
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        <label for="incFilterMonthYear"
+               style="font-size:9px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.05em;margin:0;">Month Year</label>
+        <input type="month" name="month" id="incFilterMonthYear"
+               value="{{ selected_month|default:'' }}"
+               max="{{ today_ist_month }}"
+               class="filter-control-v5" style="width:160px;"
+               onchange="document.querySelector('#incFilterForm input[name=from_date]').value=''; document.querySelector('#incFilterForm input[name=to_date]').value=''; this.form.submit();"
+               title="Pick a month (Custom when From/To don't match)">
+        <span style="display:{% if not selected_month %}inline-block{% else %}none{% endif %};font-size:10px;font-weight:800;color:#b45309;background:#fef3c7;border:1px solid #fde68a;padding:3px 7px;border-radius:999px;">Custom</span>
+      </div>
 
       <!-- 3. Income Source (JS-populated select, synced from shared sources) -->
       <select name="income_source" id="incFilterIncomeSource"
@@ -623,9 +631,53 @@
           </div>
         </div>
         <!-- ACTIONS -->
-        <div class="card-actions-v5">
+        <div class="card-actions-v5" style="display:flex;gap:8px;align-items:center;position:relative;">
           <button type="button" class="btn-action-v5 edit" data-view-site="{{ group.site_key }}">View</button>
+          <div class="card-dl-wrap" style="position:relative;">
+            <button type="button" class="btn-action-v5 card-dl-btn"
+                    style="background:#0f172a;color:#fff;border-color:#0f172a;"
+                    data-dl-site="{{ group.site_key }}">Download ▾</button>
+            {% if group.site_key %}
+            {% url 'income:card_export_pdf'   site_key=group.site_key as _dl_pdf_url %}
+            {% url 'income:card_export_excel' site_key=group.site_key as _dl_xls_url %}
+            {% else %}
+            {% url 'income:card_export_pdf_other'   as _dl_pdf_url %}
+            {% url 'income:card_export_excel_other' as _dl_xls_url %}
+            {% endif %}
+            <div class="card-dl-menu" hidden
+                 style="position:absolute;top:36px;right:0;background:#fff;border:1px solid #e2e8f0;border-radius:8px;box-shadow:0 10px 24px rgba(15,23,42,.14);z-index:30;min-width:160px;padding:6px 0;">
+              <a href="{{ _dl_pdf_url }}?from_date={{ filters.from_date }}&to_date={{ filters.to_date }}"
+                 style="display:block;padding:8px 14px;font-size:12px;font-weight:700;color:#0f172a;text-decoration:none;">Download PDF</a>
+              <a href="{{ _dl_xls_url }}?from_date={{ filters.from_date }}&to_date={{ filters.to_date }}"
+                 style="display:block;padding:8px 14px;font-size:12px;font-weight:700;color:#0f172a;text-decoration:none;">Download Excel</a>
+            </div>
+          </div>
         </div>
+        <script>
+        (function(){
+          if (window.__incCardDlInit) return;
+          window.__incCardDlInit = true;
+          document.addEventListener('click', function(e){
+            var btn = e.target.closest('.card-dl-btn');
+            if (btn) {
+              e.preventDefault();
+              var menu = btn.parentElement && btn.parentElement.querySelector('.card-dl-menu');
+              if (!menu) return;
+              document.querySelectorAll('.card-dl-menu').forEach(function(m){
+                if (m !== menu) m.setAttribute('hidden','');
+              });
+              if (menu.hasAttribute('hidden')) menu.removeAttribute('hidden');
+              else menu.setAttribute('hidden','');
+              return;
+            }
+            if (!e.target.closest('.card-dl-menu')) {
+              document.querySelectorAll('.card-dl-menu').forEach(function(m){
+                m.setAttribute('hidden','');
+              });
+            }
+          });
+        })();
+        </script>
         <!-- DETAIL PANEL — inline per-row editing. Mirrors the /expenses/
              card row-editing pattern. Columns: Date | From | To | Amount |
              Remarks | Action. Site is implicit (this card's site). Any

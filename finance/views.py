@@ -41,6 +41,29 @@ def _cycle_key_label(key):
     return _cycle_period_label(c['start'], c['end'])
 
 
+def _selected_month_for_range(start, end):
+    """If [start, end] is the whole of a calendar month, or the current
+    calendar month-to-date (1st → today IST), return 'YYYY-MM'. Otherwise
+    return '' — the Month Year picker renders empty and the template
+    treats the active window as Custom."""
+    if not (start and end):
+        return ''
+    if start.year != end.year or start.month != end.month or start.day != 1:
+        return ''
+    # Last day of start's month
+    if start.month == 12:
+        last_day = datetime.date(start.year + 1, 1, 1) - datetime.timedelta(days=1)
+    else:
+        last_day = datetime.date(start.year, start.month + 1, 1) - datetime.timedelta(days=1)
+    today = today_ist()
+    if end == last_day:
+        return start.strftime('%Y-%m')
+    # Current month-to-date: 1st → today
+    if (start.year == today.year and start.month == today.month and end == today):
+        return start.strftime('%Y-%m')
+    return ''
+
+
 def _available_cycles(n=8):
     """Return the last N salary cycles (most-recent first, including current).
 
@@ -384,14 +407,9 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
         )
         # Attach per-card Credit table rows (non-salary Income only). Empty list when the site has no qualifying rows.
         g['income_rows'] = income_rows_by_site.get(g['site_key'], [])
-        # ONE table row per (site, date), sorted date ASC: that day's Income
-        # entries (read-only credit cells) plus that day's expense
-        # Transactions folded into their category columns. Each Transaction
-        # still holds a single category — the merge is display-only, and the
-        # row's Save goes through save_expense_day (upsert per category).
-        # 'kind' is 'expense' when the day has Transactions, else 'income';
-        # an income-only day still gets an (empty) 'day' so expenses can be
-        # added to it.
+        # Legacy "card_rows" (one row per (site, date), category-merged) is
+        # retained only so existing inline-edit JS that hunts for .site-day-row
+        # keeps parsing; the template now renders `entry_rows` below instead.
         _by_date = {}
         for _t in g['transactions']:
             _by_date.setdefault(_t.date, []).append(_t)
@@ -408,6 +426,34 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
                 'day':     _build_day_row(_d, _by_date.get(_d, [])),
             })
         g['card_rows'] = _combined
+
+        # ONE ROW PER ENTRY — the live row list rendered in the card View.
+        # Each income and each expense is its own row; order is
+        # (date ASC, id ASC) so 17 entries render as 17 rows. No merging.
+        entries = []
+        for _inc in g['income_rows']:
+            entries.append({
+                'kind':    'income',
+                'date':    _inc['date'],
+                'sort_id': int(_inc.get('id') or 0),
+                'id':      _inc.get('id'),
+                'amount':  _inc.get('amount') or _D('0'),
+                'from_account': _inc.get('from_account') or '',
+                'to_account':   _inc.get('to_account') or '',
+            })
+        for _t in g['transactions']:
+            cat = _day_row_cat(getattr(_t, 'expense_category', '') or '')
+            entries.append({
+                'kind':    'expense',
+                'date':    _t.date,
+                'sort_id': int(_t.pk or 0),
+                'id':      _t.pk,
+                'amount':  _t.amount or _D('0'),
+                'category': cat,
+                'remarks': _t.description or '',
+            })
+        entries.sort(key=lambda r: (r['date'] or _dt.date.min, r['sort_id']))
+        g['entry_rows'] = entries
         # Per-site cycle breakdown — fed to the card via data-monthly so
         # the card's cycle dropdown can repaint Credit/Debit/Balance tiles
         # without a round-trip. Key kept as 'YYYY-MM' (the cycle END month)
@@ -934,24 +980,18 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
     search    = (request.GET.get('search') or '').strip()
     from_date = _parse_iso_date(request.GET.get('from_date'))
     to_date   = _parse_iso_date(request.GET.get('to_date'))
-    raw_cycle = (request.GET.get('cycle') or '').strip()
 
-    # Cycle / Month pickers are optional shortcuts: they fill From/To only
-    # when the user has not typed those directly. They never override a
-    # manually entered date range.
-    if not (from_date or to_date):
-        if raw_cycle and '_' in raw_cycle:
-            try:
-                _s, _e = raw_cycle.split('_', 1)
-                from_date = datetime.date.fromisoformat(_s)
-                to_date = datetime.date.fromisoformat(_e)
-            except (ValueError, TypeError):
-                pass
-        elif month:
-            _first = _parse_iso_date(f'{month}-01')
-            if _first:
-                _c = get_cycle_ending_in_month(_first)
-                from_date, to_date = _c['start'], _c['end']
+    # The Month Year picker is a calendar-month shortcut: it fills From/To
+    # only when the user has not typed those directly. From = 1st of month,
+    # To = last day of month (clamped to today IST for the current month).
+    if not (from_date or to_date) and month:
+        _first = _parse_iso_date(f'{month}-01')
+        if _first:
+            from_date = _first
+            if _first.month == 12:
+                to_date = datetime.date(_first.year + 1, 1, 1) - datetime.timedelta(days=1)
+            else:
+                to_date = datetime.date(_first.year, _first.month + 1, 1) - datetime.timedelta(days=1)
 
     # from/to takes precedence over month.
     if from_date or to_date:
@@ -988,26 +1028,22 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
         from_date = _today_cap.replace(day=1)
         to_date = _today_cap
 
-    # Cycle scope — the fresh default and the value the top-of-page
-    # dropdown drives. Precedence order for the date window:
-    #   1. exact ?date=YYYY-MM-DD  (already handled below)
-    #   2. ?from_date / ?to_date   (manual override)
-    #   3. ?month                  (legacy scalar override)
-    #   4. ?cycle=START_END        (explicit cycle pick)
-    #   5. current cycle (fallback default)
-    cycle_start, cycle_end, cycle_label = _resolve_active_cycle(request)
+    # Fallback: when nothing above set a window, use the current calendar
+    # month (1st → today IST). cycle_start / cycle_end are kept as names
+    # for template back-compat but they now hold a calendar range.
+    if exact_date:
+        cycle_start = cycle_end = exact_date
+    elif from_date and to_date:
+        cycle_start, cycle_end = from_date, to_date
+    elif from_date:
+        cycle_start, cycle_end = from_date, _today_cap
+    elif to_date:
+        cycle_start, cycle_end = _today_cap.replace(day=1), to_date
+    else:
+        cycle_start = _today_cap.replace(day=1)
+        cycle_end   = _today_cap
+    cycle_label = _cycle_label(cycle_start, cycle_end)
     cycle_scope_active = False
-
-    # The month picker means the 26→25 cycle ending in that month, so it
-    # becomes the active cycle for rows, cards, salary and exports alike.
-    if month:
-        first = _parse_iso_date(f'{month}-01')
-        if first:
-            c = get_cycle_ending_in_month(first)
-            cycle_start, cycle_end = c['start'], c['end']
-            cycle_label = _cycle_label(cycle_start, cycle_end)
-        else:
-            month = ''
 
     if cat_ids:
         qs = qs.filter(category_id__in=cat_ids)
@@ -1019,12 +1055,7 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
             qs = qs.filter(date__gte=from_date)
         if to_date:
             qs = qs.filter(date__lte=to_date)
-    elif month:
-        qs = qs.filter(date__gte=cycle_start, date__lte=cycle_end)
     else:
-        # No manual date narrowing → apply the salary cycle window.
-        # all_cycles=True (site-card rows) leaves it off: the card's own
-        # dropdown filters rows by cycle in the browser.
         if not all_cycles:
             qs = qs.filter(date__gte=cycle_start, date__lte=cycle_end)
         cycle_scope_active = True
@@ -1307,22 +1338,10 @@ def transaction_list(request):
     # tile and the info banner instead of a fixed salary-cycle label.
     _range_label = _cycle_label(_range_start, _range_end)
 
-    # When the From/To range doesn't line up with any of the standard
-    # 26→25 cycles, surface a "Custom" option in the dropdown so the
-    # picker's selected label matches what the page is actually showing.
-    _cycle_match = next(
-        (c for c in available_cycles
-         if c['start'] == _range_start and c['end'] == _range_end),
-        None,
-    )
-    if _cycle_match is None:
-        custom_entry = {
-            'start': _range_start,
-            'end':   _range_end,
-            'label': f"Custom ({_range_label})",
-            'key':   active_cycle_key,
-        }
-        available_cycles = [custom_entry] + available_cycles
+    # Month-Year selector value: 'YYYY-MM' if the active range covers a
+    # whole calendar month, or a current-month-to-date window. Empty when
+    # the range is custom — the template then renders "Custom".
+    selected_month = _selected_month_for_range(_range_start, _range_end)
 
     return render(request, 'finance/list.html', {
         'transactions':        transactions_list,
@@ -1341,6 +1360,9 @@ def transaction_list(request):
         'range_label':          _range_label,
         'active_cycle_key':     active_cycle_key,
         'available_cycles':     available_cycles,
+        # Month-Year selector value — empty means "Custom".
+        'selected_month':       selected_month,
+        'today_ist_month':      today_ist().strftime('%Y-%m'),
         'salary_panel':         salary_panel,
         'categories':          Category.objects.filter(admin_id=admin_id, type='expense'),
         'filters':               filters,
@@ -2041,6 +2063,327 @@ def export_expenses_excel(request):
     )
     resp['Content-Disposition'] = f'attachment; filename="{fname}"'
     return resp
+
+
+def _safe_filename_fragment(s):
+    """Lowercase, keep A-Z a-z 0-9 _- ., map everything else to _, cap."""
+    import re
+    s = (s or '').strip()
+    s = re.sub(r'[^A-Za-z0-9._-]+', '_', s).strip('_')
+    return (s or 'site')[:80]
+
+
+def _card_download_rows(admin_id, site_key, start, end):
+    """Rows + figures for a single-site export, matching the card View.
+
+    Builds the exact per-entry row list the Expense card renders: one row
+    per expense Transaction, one row per non-salary Income in the range,
+    sorted (date ASC, id ASC). Salary is excluded. Pulls the figures
+    (opening, credit, debit, balance) from the shared range ledger so the
+    total block matches the card tile byte-for-byte.
+    """
+    from decimal import Decimal as _D
+    from finance.services.site_cards import (
+        build_range_site_ledger, OTHER_ENTRIES_LABEL,
+    )
+    from finance.services.site_resolver import get_resolver
+    from income.models import Income
+    from finance.services.salary_ledger import exclude_salary_incomes
+
+    resolver = get_resolver(admin_id)
+    skey = (site_key or '').strip().lower()
+    if skey == '':
+        disp = OTHER_ENTRIES_LABEL
+    else:
+        try:
+            from projects.models import Site as ProjSite
+            disp = (
+                ProjSite.objects
+                .filter(admin_id=admin_id, name__iexact=skey)
+                .values_list('name', flat=True)
+                .first()
+            ) or skey
+        except Exception:
+            disp = skey
+
+    exp_qs = exclude_salary_rows(
+        Transaction.objects
+        .filter(admin_id=admin_id, type='expense',
+                date__gte=start, date__lte=end)
+        .only('id', 'amount', 'date', 'description', 'location_site',
+              'expense_category')
+    )
+    inc_qs = exclude_salary_incomes(
+        Income.objects
+        .filter(admin_id=admin_id, date__gte=start, date__lte=end)
+        .only('id', 'amount', 'date', 'description', 'location_site',
+              'from_account', 'to_account', 'is_salary')
+    )
+
+    entries = []
+    for _t in exp_qs:
+        if resolver.key(_t.location_site) != skey:
+            continue
+        entries.append({
+            'kind':   'expense', 'date': _t.date,
+            'sort_id': int(_t.pk or 0), 'id': _t.pk,
+            'amount': _t.amount or _D('0'),
+            'category': _day_row_cat(getattr(_t, 'expense_category', '') or ''),
+            'remarks': _t.description or '',
+            'from_account': '', 'to_account': '',
+        })
+    for _i in inc_qs:
+        if resolver.key(_i.location_site) != skey:
+            continue
+        entries.append({
+            'kind':   'income', 'date': _i.date,
+            'sort_id': int(_i.pk or 0), 'id': _i.pk,
+            'amount': _i.amount or _D('0'),
+            'category': '',
+            'from_account': _i.from_account or '',
+            'to_account':   _i.to_account or '',
+            'remarks':      _i.description or '',
+        })
+    entries.sort(key=lambda r: (r['date'] or datetime.date.min, r['sort_id']))
+
+    ledger = build_range_site_ledger(admin_id, start, end)
+    opening = ledger['opening'].get(skey, _D('0'))
+    credit  = ledger['credit'].get(skey, _D('0'))
+    debit   = ledger['debit'].get(skey, _D('0'))
+    balance = opening + credit - debit
+
+    try:
+        from projects.utils import client_site_label
+        label = client_site_label(admin_id, disp) if skey else disp
+    except Exception:
+        label = disp
+
+    return {
+        'site_name':   disp,
+        'site_label':  label or disp,
+        'entries':     entries,
+        'opening':     opening, 'credit': credit,
+        'debit':       debit,   'balance': balance,
+        'start':       start,   'end':     end,
+    }
+
+
+@login_required
+def export_card_pdf(request, site_key):
+    """PDF for a single site card (expense page). Mirrors the card View:
+    date range, Opening/Credit/Debit/Balance, one row per entry, totals row."""
+    from decimal import Decimal as _D
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    )
+    from django.http import HttpResponse
+    from django.utils.html import escape as _esc
+    from io import BytesIO
+
+    admin_id = get_admin_id(request.user)
+    start, end = _card_export_range(request)
+    data = _card_download_rows(admin_id, site_key, start, end)
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=landscape(A4),
+        leftMargin=10 * mm, rightMargin=10 * mm,
+        topMargin=10 * mm, bottomMargin=10 * mm,
+    )
+    styles = getSampleStyleSheet()
+    h1 = ParagraphStyle('H1', parent=styles['Heading1'], fontSize=14, spaceAfter=4)
+    small = ParagraphStyle('small', parent=styles['Normal'], fontSize=8, textColor=colors.grey)
+    label = ParagraphStyle('label', parent=styles['Normal'], fontSize=9)
+
+    story = [
+        Paragraph(f'Expense — {_esc(data["site_label"])}', h1),
+        Paragraph(
+            f'{data["start"].strftime("%d %b %Y")} → {data["end"].strftime("%d %b %Y")}',
+            small,
+        ),
+        Spacer(1, 6),
+        Paragraph(
+            f"Opening ₹{float(data['opening']):,.2f} &nbsp;·&nbsp; "
+            f"Credit ₹{float(data['credit']):,.2f} &nbsp;·&nbsp; "
+            f"Debit ₹{float(data['debit']):,.2f} &nbsp;·&nbsp; "
+            f"Balance ₹{float(data['balance']):,.2f}",
+            label,
+        ),
+        Spacer(1, 6),
+    ]
+
+    header = ['Date', 'Credit', 'From', 'To',
+              'Food', 'Room', 'Diesel', 'Travel', 'Ticket', 'Misc./Others',
+              'Remarks']
+    rows = [header]
+    cats = ('food', 'room', 'diesel', 'travel', 'ticket', 'other')
+    if not data['entries']:
+        rows.append(['No entries'] + [''] * (len(header) - 1))
+    else:
+        for e in data['entries']:
+            date_disp = e['date'].strftime('%d %b %Y') if e['date'] else ''
+            if e['kind'] == 'income':
+                row = [date_disp,
+                       f"+₹{float(e['amount']):,.2f}",
+                       e.get('from_account', '') or '',
+                       e.get('to_account', '') or '']
+                row += ['—'] * 6
+                row.append(e.get('remarks', '') or '')
+            else:
+                row = [date_disp, '—', '—', '—']
+                for c in cats:
+                    row.append(f"-₹{float(e['amount']):,.2f}" if c == e['category'] else '—')
+                row.append(e.get('remarks', '') or '')
+            rows.append(row)
+
+    rows.append(['Totals',
+                 f"+₹{float(data['credit']):,.2f}", '', '',
+                 '', '', '', '', '', f"-₹{float(data['debit']):,.2f}",
+                 f"Balance ₹{float(data['balance']):,.2f}"])
+
+    tbl = Table(rows, repeatRows=1)
+    tbl.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f1f5f9')),
+        ('TEXTCOLOR',  (0, 0), (-1, 0), colors.HexColor('#334155')),
+        ('FONTNAME',   (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE',   (0, 0), (-1, -1), 8),
+        ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#cbd5e1')),
+        ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f8fafc')),
+        ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
+    ]))
+    story.append(tbl)
+    doc.build(story)
+
+    fname = 'expense_{site}_{f}_to_{t}.pdf'.format(
+        site=_safe_filename_fragment(data['site_name']),
+        f=data['start'].isoformat(), t=data['end'].isoformat(),
+    )
+    resp = HttpResponse(buf.getvalue(), content_type='application/pdf')
+    resp['Content-Disposition'] = f'attachment; filename="{fname}"'
+    return resp
+
+
+@login_required
+def export_card_excel(request, site_key):
+    """Excel sibling of export_card_pdf."""
+    from decimal import Decimal as _D
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, PatternFill
+    from django.http import HttpResponse
+    from io import BytesIO
+
+    admin_id = get_admin_id(request.user)
+    start, end = _card_export_range(request)
+    data = _card_download_rows(admin_id, site_key, start, end)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = _safe_filename_fragment(data['site_name'])[:31] or 'Site'
+
+    bold = Font(bold=True)
+    header_fill = PatternFill('solid', fgColor='F1F5F9')
+
+    ws['A1'] = f'Expense — {data["site_label"]}'
+    ws['A1'].font = Font(bold=True, size=14)
+    ws['A2'] = f'{data["start"].strftime("%d %b %Y")} → {data["end"].strftime("%d %b %Y")}'
+
+    ws['A4'] = 'Opening'; ws['B4'] = float(data['opening'])
+    ws['A5'] = 'Credit';  ws['B5'] = float(data['credit'])
+    ws['A6'] = 'Debit';   ws['B6'] = float(data['debit'])
+    ws['A7'] = 'Balance'; ws['B7'] = float(data['balance'])
+    for r in range(4, 8):
+        ws.cell(row=r, column=1).font = bold
+        ws.cell(row=r, column=2).number_format = '#,##0.00'
+
+    header = ['Date', 'Credit', 'From', 'To',
+              'Food', 'Room', 'Diesel', 'Travel', 'Ticket', 'Misc./Others',
+              'Remarks']
+    hdr_row = 9
+    for i, h in enumerate(header, start=1):
+        c = ws.cell(row=hdr_row, column=i, value=h)
+        c.font = bold
+        c.fill = header_fill
+
+    r = hdr_row
+    cats = ('food', 'room', 'diesel', 'travel', 'ticket', 'other')
+    if not data['entries']:
+        r += 1
+        ws.cell(row=r, column=1, value='No entries').font = Font(italic=True, color='94A3B8')
+    else:
+        for e in data['entries']:
+            r += 1
+            ws.cell(row=r, column=1, value=(e['date'].strftime('%d %b %Y') if e['date'] else ''))
+            if e['kind'] == 'income':
+                ws.cell(row=r, column=2, value=float(e['amount'])).number_format = '#,##0.00'
+                ws.cell(row=r, column=3, value=e.get('from_account', '') or '')
+                ws.cell(row=r, column=4, value=e.get('to_account', '') or '')
+                for i in range(5, 11):
+                    ws.cell(row=r, column=i, value='')
+            else:
+                cat = e.get('category', '')
+                for i, c in enumerate(cats, start=5):
+                    if c == cat:
+                        ws.cell(row=r, column=i, value=float(e['amount'])).number_format = '#,##0.00'
+            ws.cell(row=r, column=11, value=e.get('remarks', '') or '')
+
+    r += 1
+    ws.cell(row=r, column=1, value='Totals').font = bold
+    ws.cell(row=r, column=2, value=float(data['credit'])).number_format = '#,##0.00'
+    ws.cell(row=r, column=10, value=float(data['debit'])).number_format = '#,##0.00'
+    ws.cell(row=r, column=11, value=f"Balance {float(data['balance']):,.2f}").font = bold
+    for i in range(1, 12):
+        ws.cell(row=r, column=i).font = bold
+
+    for i, w in enumerate((14, 14, 22, 22, 10, 10, 10, 10, 10, 14, 30), start=1):
+        ws.column_dimensions[chr(64 + i)].width = w
+
+    buf = BytesIO()
+    wb.save(buf)
+    fname = 'expense_{site}_{f}_to_{t}.xlsx'.format(
+        site=_safe_filename_fragment(data['site_name']),
+        f=data['start'].isoformat(), t=data['end'].isoformat(),
+    )
+    resp = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    resp['Content-Disposition'] = f'attachment; filename="{fname}"'
+    return resp
+
+
+def _card_export_range(request):
+    """Resolve the (start, end) the active screen is showing. Mirrors
+    `_apply_expense_filters` precedence: exact date > from/to > month >
+    current calendar month."""
+    today = today_ist()
+    exact = _parse_iso_date(request.GET.get('date'))
+    if exact:
+        if exact > today:
+            exact = today
+        return exact, exact
+    from_date = _parse_iso_date(request.GET.get('from_date'))
+    to_date   = _parse_iso_date(request.GET.get('to_date'))
+    if from_date and to_date:
+        return min(from_date, today), min(to_date, today)
+    month = (request.GET.get('month') or '').strip()
+    if month:
+        first = _parse_iso_date(f'{month}-01')
+        if first:
+            if first.month == 12:
+                last = datetime.date(first.year + 1, 1, 1) - datetime.timedelta(days=1)
+            else:
+                last = datetime.date(first.year, first.month + 1, 1) - datetime.timedelta(days=1)
+            return first, min(last, today)
+    if from_date:
+        return from_date, today
+    if to_date:
+        return today.replace(day=1), to_date
+    return today.replace(day=1), today
 
 
 @login_required
