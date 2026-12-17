@@ -3792,12 +3792,36 @@ function _registerSalaryWindow(cycle) {
     return { from: from, to: to };
 }
 function _fetchRegisterSalary(from, to, cb) {
+    // Resolves with the salary payload on success, with {error: "..."} on
+    // any failure the caller can surface, or with null when the endpoint
+    // returned 403 (non-admin) and the Salary column should simply be
+    // omitted. Admins NEVER see null — a 500 / network error becomes
+    // {error} so the caller can block the download instead of silently
+    // dropping the column.
     const url = '/attendance/register-salary/?from=' + encodeURIComponent(from) +
                 '&to=' + encodeURIComponent(to) + '&t=' + Date.now();
     fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
-        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(r) {
+            if (r.status === 403) return { _nonAdmin: true };
+            // Read the JSON body even on non-2xx so a structured
+            // {success:false, error:"…"} from the server is forwarded to
+            // the admin verbatim (naming the failing employee IDs).
+            return r.json().then(function(j) {
+                if (!r.ok && j && !j.error) {
+                    j = Object.assign({}, j, { error: 'Salary endpoint returned ' + r.status });
+                }
+                return j;
+            }).catch(function() {
+                return { _error: r.ok
+                    ? 'Salary response was not valid JSON'
+                    : 'Salary endpoint returned ' + r.status };
+            });
+        })
         .then(function(d) {
-            if (!d || !d.success) { cb(null); return; }
+            if (!d)             { cb({ error: 'Empty salary response' }); return; }
+            if (d._nonAdmin)    { cb(null); return; }
+            if (d._error)       { cb({ error: d._error }); return; }
+            if (!d.success)     { cb({ error: d.error || 'Salary endpoint reported failure' }); return; }
             // Match rows by BOTH empId and empPk so employees with a blank
             // employee_id still line up with the matrix rows (same fallback
             // the matrix uses for its own key).
@@ -3813,7 +3837,34 @@ function _fetchRegisterSalary(from, to, cb) {
                 note:        d.note || ''
             });
         })
-        .catch(function() { cb(null); });
+        .catch(function(e) { cb({ error: 'Network error loading salary: ' + (e && e.message || e) }); });
+}
+// Admin + Salary payload gate. Admins MUST get the Salary column — if
+// the payload is an error, show it and tell the caller to abort. Non-
+// admins and genuine empty responses (null) proceed without the column.
+function _registerSalaryGate(payload) {
+    if (payload && payload.error) {
+        if (typeof IS_ADMIN !== 'undefined' && IS_ADMIN) {
+            showAlert('attAlert',
+                'Could not load Salary data — register not downloaded. ' +
+                payload.error + ' Please retry in a moment.',
+                'error');
+            return { abort: true };
+        }
+        // Non-admin shouldn't see salary anyway; treat as no column.
+        return { abort: false, data: null };
+    }
+    // payload is null (non-admin) or a valid salary object.
+    if (typeof IS_ADMIN !== 'undefined' && IS_ADMIN && payload === null) {
+        // Admin got a 403 — misconfigured permissions. Hard-fail loudly
+        // rather than silently emit a register with no Salary column.
+        showAlert('attAlert',
+            'Salary data is not available for this account (403). ' +
+            'Contact an administrator.',
+            'error');
+        return { abort: true };
+    }
+    return { abort: false, data: payload };
 }
 function _registerSalaryFor(rowLabel, empPk, salaryData) {
     // rowLabel is 'EMPID / NAME' — matrix builds it from emp.id first; we
@@ -3849,7 +3900,12 @@ function exportRegisterExcel() {
     _ensureEmployeesLoaded(function() {
     ensureServerDataFetched(cycle.start, cycle.end, function() {
       const salWin = _registerSalaryWindow(cycle);
-      _fetchRegisterSalary(salWin.from, salWin.to, function(salaryData) {
+      _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
+        // Admin + failure → abort the download with a visible alert;
+        // never silently emit a Salary-less register for an admin.
+        const gate = _registerSalaryGate(rawSalary);
+        if (gate.abort) return;
+        const salaryData = gate.data;
         const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
@@ -3857,7 +3913,7 @@ function exportRegisterExcel() {
             showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
             return;
         }
-        const includeSalary = !!salaryData;  // admin-only; non-200 → skip
+        const includeSalary = !!salaryData;  // non-admin → no column
         // Six per-status total columns replace the old Remarks column.
         // Order is fixed by the spec and must match the PDF exactly.
         const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
@@ -3989,7 +4045,12 @@ function exportRegisterPDF() {
     _ensureEmployeesLoaded(function() {
     ensureServerDataFetched(cycle.start, cycle.end, function() {
       const salWin = _registerSalaryWindow(cycle);
-      _fetchRegisterSalary(salWin.from, salWin.to, function(salaryData) {
+      _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
+        // Admin + failure → abort the download with a visible alert;
+        // never silently emit a Salary-less register for an admin.
+        const gate = _registerSalaryGate(rawSalary);
+        if (gate.abort) return;
+        const salaryData = gate.data;
         const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
@@ -3997,7 +4058,7 @@ function exportRegisterPDF() {
             showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
             return;
         }
-        const includeSalary = !!salaryData;  // admin-only; non-200 → skip
+        const includeSalary = !!salaryData;  // non-admin → no column
 
         // A4 landscape in mm. Small symmetric side margins keep more of
         // the printable 297mm available for the table itself.

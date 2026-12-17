@@ -863,11 +863,9 @@ def register_salary(request):
       }
     """
     from accounts.date_utils import today_ist
-    from employees.models import Employee
     from employees.salary_data import (
-        is_full_26_to_25_cycle,
-        employee_cycle_net_pay,
-        employee_range_attendance_earnings,
+        SalaryData, is_full_26_to_25_cycle,
+        employee_cycle_net_pay, employee_range_attendance_earnings,
     )
     from decimal import Decimal as _D, ROUND_HALF_UP
 
@@ -900,20 +898,48 @@ def register_salary(request):
     def _q(x):
         return _D(str(x or 0)).quantize(_D('0.01'), rounding=ROUND_HALF_UP)
 
+    # Batch-load this tenant's employees, attendance records and
+    # SalaryUpdate snapshots in 3 queries up front. Per-employee compute
+    # then runs against in-memory lookups so the register endpoint stays
+    # under a tight budget — the 69e747c version made N queries per
+    # employee (salary_history lookup + attendance aggregate per row),
+    # which on a slow Railway cold-start could time out and leave the
+    # client with no salary payload, silently dropping the Salary column.
+    try:
+        data = SalaryData(admin_id)
+    except Exception as exc:
+        _log.exception('register_salary: SalaryData load failed: %s', exc)
+        return JsonResponse({
+            'success': False,
+            'error':   'Could not load salary data. Please retry in a moment.',
+        }, status=500)
+
     rows_out = []
     grand = _D('0.00')
+    failed = []  # list of "EMPID / NAME" labels whose compute raised
     # Iterate EVERY employee under this tenant (vehicles included, since
     # the Employee row carries is_vehicle=True — Salary Management counts
     # them in Total Payout the same way). Employees with no attendance
     # records in the window still appear so the two totals line up: for a
-    # full cycle they get the monthly "no attendance → full salary" fall-
-    # back that _compute_attendance_breakdown applies; for a partial
-    # range they correctly show ₹0.
-    for emp in Employee.objects.filter(admin_id=admin_id):
-        if full_cycle:
-            amt = employee_cycle_net_pay(emp, end)
-        else:
-            amt = employee_range_attendance_earnings(emp, start, end)
+    # full cycle they get the monthly "no attendance → full salary"
+    # fall-back that _compute_attendance_breakdown applies; for a partial
+    # range they correctly show ₹0 — genuine zeroes stay 0.00 in the
+    # output. Only EXCEPTIONS get collected into `failed` so the admin
+    # download is cancelled with the offending employee IDs rather than
+    # silently masked as ₹0.
+    for emp in data.employees:
+        try:
+            if full_cycle:
+                amt = employee_cycle_net_pay(emp, end, data=data)
+            else:
+                amt = employee_range_attendance_earnings(emp, start, end, data=data)
+        except Exception as exc:
+            _log.exception(
+                'register_salary: compute failed for emp pk=%s id=%r name=%r: %s',
+                emp.pk, emp.employee_id, emp.name, exc,
+            )
+            failed.append(f"{emp.employee_id or ('pk:' + str(emp.pk))} / {emp.name or ''}".strip())
+            continue
         amt = _q(amt)
         rows_out.append({
             'empId':  emp.employee_id or '',
@@ -921,6 +947,22 @@ def register_salary(request):
             'salary': f"{amt:.2f}",
         })
         grand += amt
+
+    if failed:
+        # One or more employees could not be computed. Do NOT return
+        # partial totals as success — that would push a wrong "Total
+        # Salary" into the register. The client cancels the download and
+        # surfaces this message to the admin verbatim.
+        preview = ', '.join(failed[:10])
+        if len(failed) > 10:
+            preview += f', …(+{len(failed) - 10} more)'
+        return JsonResponse({
+            'success':      False,
+            'error':        (f'Salary calculation failed for {len(failed)} '
+                             f'employee(s): {preview}. Check server logs and retry.'),
+            'failed_count': len(failed),
+            'failed':       failed,
+        }, status=500)
 
     note = ('' if full_cycle
             else 'Partial / non-cycle range: attendance earnings only, '

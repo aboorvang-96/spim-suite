@@ -90,51 +90,87 @@ def is_full_26_to_25_cycle(start, end):
     return c['start'] == start and c['end'] == end
 
 
-def employee_cycle_net_pay(employee, cycle_end):
+def employee_cycle_net_pay(employee, cycle_end, data=None):
     """Per-employee NET PAY for the 26→25 cycle ending in `cycle_end`'s
     month — the same figure the Salary Management dashboard and downloads
     show (basic + OT + extra - advance - PF - food adj, attendance-
     prorated). Returns Decimal; cycle math lives in paid_days.py.
 
+    Pass `data=SalaryData(admin_id)` to answer from in-memory lookups
+    (no per-employee queries). With no `data`, falls back to the direct
+    queries the Salary dashboard uses — same math either way.
+
     Mirrors the salary_dashboard / salary_report_download flow exactly:
-    pick the month's SalaryUpdate snapshot, resolve gross_base, let
-    _compute_attendance_breakdown do the /cycle_days math, then wrap with
+    pick the month's SalaryUpdate snapshot, resolve gross_base, run the
+    paid-days math through summarize_paid_days, then wrap with
     compute_net_pay_for_record. Do NOT copy this formula elsewhere.
     """
-    from .views import _compute_attendance_breakdown
+    from accounts.cycle_utils import get_cycle_ending_in_month
+    from .paid_days import is_daily_basis, summarize_paid_days
     from .utils import compute_net_pay_for_record
 
-    salary_record = employee.salary_history.filter(
-        month__year=cycle_end.year, month__month=cycle_end.month,
-    ).first()
-    gross_base = Decimal(str(
-        salary_record.basic_salary if salary_record else (employee.base_salary or 0)
-    ))
-    try:
-        earn_dec, _ = _compute_attendance_breakdown(employee, cycle_end, gross_base)
-    except Exception:
-        earn_dec = gross_base
+    if data is not None:
+        # Fully in-memory path — no DB hits here. `salary_record` is the
+        # pre-cached SalaryUpdate (or None). Attendance counts come from
+        # the pre-cached list via records_between().
+        cycle = get_cycle_ending_in_month(cycle_end)
+        c_start, c_end = cycle['start'], cycle['end']
+        salary_record = data.salary_record(employee, cycle_end)
+        gross_base = Decimal(str(
+            salary_record.basic_salary if salary_record else (employee.base_salary or 0)
+        ))
+        today = datetime.date.today()
+        counts = defaultdict(int)
+        for d, status in data._days.get(employee.pk, ()):
+            if d and c_start <= d <= c_end and d <= today:
+                counts[status] += 1
+        earn_dec = summarize_paid_days(
+            counts,
+            is_daily=is_daily_basis(employee),
+            rate=gross_base,
+            cycle_days=(c_end - c_start).days + 1,
+            has_records=sum(counts.values()) > 0,
+        )['attendance_earnings']
+    else:
+        from .views import _compute_attendance_breakdown
+        salary_record = employee.salary_history.filter(
+            month__year=cycle_end.year, month__month=cycle_end.month,
+        ).first()
+        gross_base = Decimal(str(
+            salary_record.basic_salary if salary_record else (employee.base_salary or 0)
+        ))
+        try:
+            earn_dec, _ = _compute_attendance_breakdown(employee, cycle_end, gross_base)
+        except Exception:
+            earn_dec = gross_base
     return Decimal(str(compute_net_pay_for_record(earn_dec, salary_record)))
 
 
-def employee_range_attendance_earnings(employee, start, end):
+def employee_range_attendance_earnings(employee, start, end, data=None):
     """Attendance earnings for ANY date range at a fixed /30 rate.
     No OT / advance / PF / food — those only apply over a full 26→25
     cycle (payslip inputs are monthly). For daily-basis employees the
     /30 is a no-op (per_day = rate) so this just pays Σ weights × rate.
     Future-dated records are excluded (same rule as paid_days).
+
+    Pass `data=SalaryData(admin_id)` to answer from in-memory lookups.
     """
-    from attendance.models import AttendanceRecord
     from .paid_days import is_daily_basis, summarize_paid_days
 
     today = datetime.date.today()
     rate = Decimal(str(employee.base_salary or 0))
     counts = defaultdict(int)
-    qs = (AttendanceRecord.objects
-          .filter(employee=employee, date__gte=start, date__lte=end, date__lte=today)
-          .values('status'))
-    for r in qs:
-        counts[r['status']] += 1
+    if data is not None:
+        for d, status in data._days.get(employee.pk, ()):
+            if d and start <= d <= end and d <= today:
+                counts[status] += 1
+    else:
+        from attendance.models import AttendanceRecord
+        qs = (AttendanceRecord.objects
+              .filter(employee=employee, date__gte=start, date__lte=end, date__lte=today)
+              .values('status'))
+        for r in qs:
+            counts[r['status']] += 1
     return summarize_paid_days(
         counts,
         is_daily=is_daily_basis(employee),
