@@ -92,7 +92,11 @@ def index(request):
             'site': emp.site or '',
             'leave': '0',
             'baseSalary': float(emp.base_salary) if emp.base_salary else 0,
-            'salaryType': emp.salary_type or 'base_salary'
+            'salaryType': emp.salary_type or 'base_salary',
+            # Vehicles ride the same Employee table with is_vehicle=True.
+            # The Monthly Attendance Register's new Vehicle download reads
+            # this flag to pick its row pool; marking/saving is unaffected.
+            'isVehicle':  bool(getattr(emp, 'is_vehicle', False)),
         })
 
     # Read-only Projects registry for the Add-Machine modal's site dropdown
@@ -879,9 +883,17 @@ def register_salary(request):
     except ValueError:
         return JsonResponse({'success': False, 'error': 'Invalid from/to'}, status=400)
 
+    # Classify the cycle from the USER-SELECTED window first — a 26→25
+    # cycle whose end is still in the future (the running cycle) was
+    # being misclassified as "partial" because the today-clamp below
+    # pushed `end` back to today (day != 25). Decide full-vs-partial on
+    # the original inputs, then apply the clamp purely for the compute
+    # window.
+    full_cycle = is_full_26_to_25_cycle(start, end)
+
     # Clamp future endpoints to today IST so the register never pays for
-    # days that haven't happened yet. Then bail out gracefully on an empty
-    # or inverted window.
+    # days that haven't happened yet. Then bail out gracefully on an
+    # empty or inverted window.
     today = today_ist()
     if end > today:
         end = today
@@ -892,8 +904,6 @@ def register_salary(request):
             'success': True, 'is_full_cycle': False, 'note': '',
             'rows': [], 'total': '0.00',
         })
-
-    full_cycle = is_full_26_to_25_cycle(start, end)
 
     def _q(x):
         return _D(str(x or 0)).quantize(_D('0.01'), rounding=ROUND_HALF_UP)

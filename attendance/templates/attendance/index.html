@@ -572,9 +572,29 @@
                     <label for="regCycleSelect">Attendance Cycle</label>
                     <select id="regCycleSelect" class="form-select w-full" onchange="onRegisterCycleChange()"></select>
                 </div>
-                <div style="display:flex; align-items:flex-end; gap:0.5rem;">
+                <div style="display:flex; align-items:flex-end; gap:0.5rem; flex-wrap:wrap;">
                     <button type="button" id="regDownloadExcelBtn" class="btn btn-secondary btn-sm" onclick="exportRegisterExcel()">Download Excel</button>
                     <button type="button" id="regDownloadPDFBtn"   class="btn btn-secondary btn-sm" onclick="exportRegisterPDF()">Download PDF</button>
+                    <!-- Vehicle report is a separate download: employees
+                         and vehicles share the Employee table through
+                         is_vehicle, but the two reports must never mix. -->
+                    <div style="position:relative; display:inline-block;">
+                        <button type="button" id="vehDownloadBtn" class="btn btn-secondary btn-sm"
+                                onclick="toggleVehDownloadMenu(event)">Download Vehicle Summary &#9662;</button>
+                        <div id="vehDownloadMenu" role="menu"
+                             style="display:none; position:absolute; top:100%; right:0; margin-top:4px;
+                                    background:#fff; border:1px solid #e5e7eb; border-radius:6px;
+                                    box-shadow:0 4px 14px rgba(0,0,0,0.08); z-index:100; min-width:140px;">
+                            <button type="button"
+                                    style="display:block; width:100%; text-align:left; padding:0.55rem 0.9rem;
+                                           border:none; background:transparent; cursor:pointer; font-size:0.9rem;"
+                                    onclick="toggleVehDownloadMenu(); exportVehicleRegisterExcel();">Excel</button>
+                            <button type="button"
+                                    style="display:block; width:100%; text-align:left; padding:0.55rem 0.9rem;
+                                           border:none; background:transparent; cursor:pointer; font-size:0.9rem;"
+                                    onclick="toggleVehDownloadMenu(); exportVehicleRegisterPDF();">PDF</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -3671,6 +3691,10 @@ function _buildRegisterMatrix(cycle, opts) {
     // version so the "no Site and no Machine" download is unchanged.
     const siteId    = (opts && opts.siteId)    || null;
     const machineId = (opts && opts.machineId) || null;
+    // scope: 'employees' (default) keeps only is_vehicle=false rows;
+    // 'vehicles' keeps only is_vehicle=true rows. Anything else means
+    // "no scope filter" (kept for back-compat with legacy callers).
+    const scope     = (opts && opts.scope) || 'employees';
     const filtered  = !!(siteId || machineId);
     // When filters are on, the Attendance Register cycle dropdown picks
     // the date window; From/To on the Summary filter block also narrows
@@ -3681,7 +3705,16 @@ function _buildRegisterMatrix(cycle, opts) {
     const fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
     const toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
 
-    const employees = loadEmployees();
+    // Pre-filter the employee pool by scope. Vehicles ride the same
+    // Employee table via is_vehicle=True — the two downloads MUST never
+    // mix them. Employees with the flag missing are treated as non-
+    // vehicles (safe default for legacy cached rows).
+    const employees = loadEmployees().filter(function(e) {
+        const isVeh = !!e.isVehicle;
+        if (scope === 'vehicles') return isVeh;
+        if (scope === 'employees') return !isVeh;
+        return true;  // 'all' / unknown → no filter
+    });
     let records = loadAttendance().filter(r => r.date >= fromDate && r.date <= toDate);
     if (filtered) {
         records = records.filter(r => _recordMatchesSiteMachine(r, siteId, machineId));
@@ -3816,7 +3849,7 @@ function _regAlert(msg, type) {
 // admin gets immediate feedback that the click registered and nothing
 // gets double-clicked while the salary fetch runs.
 function _setRegisterDownloadBusy(busy) {
-    const ids = ['regDownloadExcelBtn', 'regDownloadPDFBtn'];
+    const ids = ['regDownloadExcelBtn', 'regDownloadPDFBtn', 'vehDownloadBtn'];
     ids.forEach(function(id) {
         const b = document.getElementById(id);
         if (!b) return;
@@ -3941,175 +3974,53 @@ function _fmtRupees(s) {
     return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function exportRegisterExcel() {
+// Scope descriptors — looked up by the shared pipeline so both the
+// Employee and the Vehicle report share one builder and one renderer per
+// format. Add a new scope by extending this table only.
+const _REGISTER_SCOPE = {
+    employees: {
+        title:      'MONTHLY ATTENDANCE REGISTER',
+        idHeader:   'EMP ID / EMP NAME',
+        filePrefix: 'attendance_register_',
+        emptyMsg:   'No employees match the selected Site/Machine in this cycle. Nothing to download.',
+    },
+    vehicles: {
+        title:      'MONTHLY VEHICLE ATTENDANCE REGISTER',
+        idHeader:   'VEHICLE ID / VEHICLE NO',
+        filePrefix: 'vehicle_attendance_register_',
+        emptyMsg:   'No vehicles match the selected Site/Machine in this cycle. Nothing to download.',
+    },
+};
+
+// Sum the salaries of ONLY the rows this scoped report will render. The
+// server's grand total covers every employee + vehicle, so a scoped
+// download must recompute its own total client-side.
+function _sumScopedSalary(rows, salaryData) {
+    if (!salaryData) return 0;
+    let n = 0;
+    rows.forEach(function(r) {
+        const s = _registerSalaryFor(r.label, r.empPk, salaryData);
+        const v = Number(String(s).replace(/,/g, ''));
+        if (isFinite(v)) n += v;
+    });
+    return n;
+}
+
+// Shared pipeline: library guard, cycle pick, filters, busy state,
+// employees-loaded guard, server-attendance fetch, salary fetch, admin
+// gate, matrix build, scope-empty check, dispatch to the format renderer.
+// A single try/catch surfaces any failure to the user and restores the
+// button state. Both downloads (Employee + Vehicle) and both formats
+// (xlsx + pdf) share this one function — only the format-renderer at
+// the end branches.
+function _runRegisterExport(scope, format) {
+    const cfg = _REGISTER_SCOPE[scope] || _REGISTER_SCOPE.employees;
     try {
-        if (!window.XLSX) {
+        if (format === 'xlsx' && !window.XLSX) {
             _regAlert('Excel library (XLSX) failed to load. Reload the page and try again.', 'error');
             return;
         }
-        const cycle = _selectedRegisterCycle();
-        if (!cycle) {
-            _regAlert('No attendance cycle selected. Pick a cycle and try again.', 'error');
-            return;
-        }
-        // Guard the two prerequisites — employees list and cycle-window
-        // attendance rows — before building the matrix. Nesting the two
-        // existing helpers avoids duplicating any fetch logic.
-        const siteF = _getSumSiteFilter();
-        const machF = _getSumMachineFilter();
-        const siteLabel    = _selectedSiteLabel();
-        const machineLabel = _selectedMachineLabel();
-        _setRegisterDownloadBusy(true);
-        _ensureEmployeesLoaded(function() {
-        ensureServerDataFetched(cycle.start, cycle.end, function() {
-          const salWin = _registerSalaryWindow(cycle);
-          _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
-          try {
-            // Admin + failure → abort the download with a visible alert;
-            // never silently emit a Salary-less register for an admin.
-            const gate = _registerSalaryGate(rawSalary);
-            if (gate.abort) { _setRegisterDownloadBusy(false); return; }
-            const salaryData = gate.data;
-        const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
-        const dates = matrix.dates;
-        const numDateCols = dates.length;
-        if (matrix.filtered && (dates.length === 0 || matrix.rows.length === 0)) {
-            _regAlert('No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
-            return;
-        }
-        const includeSalary = !!salaryData;  // non-admin → no column
-        // Six per-status total columns replace the old Remarks column.
-        // Order is fixed by the spec and must match the PDF exactly.
-        const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
-        const numTotalCols  = TOTAL_HEADERS.length;
-        const firstTotalColIdx = 1 + numDateCols;         // 0-based column index of first total
-        // Salary is the last column (admin only). When hidden, lastColIdx
-        // stays at the Half Day column so pre-salary downloads match.
-        const salaryColIdx = includeSalary ? firstTotalColIdx + numTotalCols : -1;
-        const lastColIdx   = includeSalary ? salaryColIdx : (firstTotalColIdx + numTotalCols - 1);
-        const padBlanks = n => Array.from({ length: n }, () => '');
-
-        // ── Title rows (span every column) ──
-        const titleRow = ['MONTHLY ATTENDANCE REGISTER', ...padBlanks(lastColIdx)];
-        const cycleRow = ['Attendance Cycle: ' + cycle.label, ...padBlanks(lastColIdx)];
-        // Optional filter line — added only when a Site or Machine is picked
-        // so the "no filters" download stays byte-identical to before.
-        const headerRows = [titleRow, cycleRow];
-        if (matrix.filtered) {
-            const parts = [];
-            if (siteLabel)    parts.push('Site: '    + siteLabel);
-            if (machineLabel) parts.push('Machine: ' + machineLabel);
-            headerRows.push([parts.join('  |  '), ...padBlanks(lastColIdx)]);
-            // Salary disclaimer — only when filtered AND the Salary column
-            // is shown, so admins see that the figure is not narrowed.
-            if (includeSalary) {
-                headerRows.push(['Salary is for the full period, all sites', ...padBlanks(lastColIdx)]);
-            }
-        }
-
-        // ── Two-row header per the register format ──
-        const headerA = ['EMP ID / EMP NAME', 'Attendance Dates'];
-        for (let i = 1; i < numDateCols; i++) headerA.push('');
-        TOTAL_HEADERS.forEach(h => headerA.push(h));
-        if (includeSalary) headerA.push('Salary');
-        const headerB = [''];
-        // Unfiltered: keep the integer day numbers the previous export
-        // emitted (so byte-identical to the pre-filter download).
-        dates.forEach(d => headerB.push(matrix.filtered ? d.label : d.dom));
-        for (let i = 0; i < numTotalCols; i++) headerB.push('');
-        if (includeSalary) headerB.push('');
-
-        const aoa = [...headerRows, headerA, headerB];
-        // Header rows fall on indices 0..(headerRows.length-1); the two-row
-        // register header follows, so capture its start row for the merges.
-        const headA_r = headerRows.length;        // row index of headerA
-        const headB_r = headA_r + 1;              // row index of headerB
-        matrix.rows.forEach(r => {
-            const row = [
-                r.label,
-                ...r.cells,
-                r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay
-            ];
-            if (includeSalary) {
-                row.push(_fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)));
-            }
-            aoa.push(row);
-        });
-        // Total Salary row — rendered once at the bottom when the Salary
-        // column is present. Label spans EMP + dates + totals; grand total
-        // sits under the Salary column. A partial / non-cycle range also
-        // gets a disclaimer row underneath so the reader knows OT/PF/
-        // advance are not included.
-        let totalSalaryRowIdx = -1;
-        let noteRowIdx = -1;
-        if (includeSalary) {
-            totalSalaryRowIdx = aoa.length;
-            aoa.push(['Total Salary', ...padBlanks(numDateCols + numTotalCols), _fmtRupees(salaryData.total)]);
-            if (salaryData.note) {
-                noteRowIdx = aoa.length;
-                aoa.push([salaryData.note, ...padBlanks(lastColIdx)]);
-            }
-        }
-
-        const ws = XLSX.utils.aoa_to_sheet(aoa);
-        const merges = [];
-        headerRows.forEach((_, i) => merges.push({ s: { r: i, c: 0 }, e: { r: i, c: lastColIdx } }));
-        merges.push({ s: { r: headA_r, c: 0 }, e: { r: headB_r, c: 0 } });
-        merges.push({ s: { r: headA_r, c: 1 }, e: { r: headA_r, c: numDateCols } });
-        for (let i = 0; i < numTotalCols; i++) {
-            const c = firstTotalColIdx + i;
-            merges.push({ s: { r: headA_r, c: c }, e: { r: headB_r, c: c } });
-        }
-        if (includeSalary) {
-            merges.push({ s: { r: headA_r, c: salaryColIdx }, e: { r: headB_r, c: salaryColIdx } });
-            // "Total Salary" label spans EMP + date + totals columns.
-            merges.push({ s: { r: totalSalaryRowIdx, c: 0 }, e: { r: totalSalaryRowIdx, c: salaryColIdx - 1 } });
-            if (noteRowIdx > -1) {
-                merges.push({ s: { r: noteRowIdx, c: 0 }, e: { r: noteRowIdx, c: lastColIdx } });
-            }
-        }
-        ws['!merges'] = merges;
-        // Column widths: label wide, date cells narrow (a touch wider when
-        // showing "DD/MM"), total cells readable.
-        const dateColW = matrix.filtered && dates.some(d => d.label.includes('/')) ? 7 : 5;
-        const colWidths = [{ wch: 26 }];
-        for (let i = 0; i < numDateCols; i++) colWidths.push({ wch: dateColW });
-        for (let i = 0; i < numTotalCols; i++) colWidths.push({ wch: 10 });
-        if (includeSalary) colWidths.push({ wch: 14 });
-        ws['!cols'] = colWidths;
-
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Register');
-        // File name is unchanged when no filter is set; otherwise the site
-        // and machine slugs are appended so downloads don't collide.
-        let fname = 'attendance_register_' + cycle.start + '_to_' + cycle.end;
-        if (matrix.filtered) {
-            if (siteLabel)    fname += '_site_'    + _slugForFile(siteLabel);
-            if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
-        }
-            XLSX.writeFile(wb, fname + '.xlsx');
-          } catch (inner) {
-            _regAlert('Could not build the Excel register: ' + (inner && inner.message || inner), 'error');
-          } finally {
-            _setRegisterDownloadBusy(false);
-          }
-          });
-        });
-        });
-    } catch (outer) {
-        _setRegisterDownloadBusy(false);
-        _regAlert('Could not start the Excel download: ' + (outer && outer.message || outer), 'error');
-    }
-}
-
-function exportRegisterPDF() {
-    try {
-        // jsPDF 2.3.1 + jsPDF-AutoTable 3.5.31. Separate from the drawer PDFs
-        // (still html2pdf screenshots) so a 31-day cycle + 7 summary columns
-        // can be laid out as a real table that fits A4 landscape with no
-        // horizontal overflow and no split rows.
-        const jspdfNs = window.jspdf;
-        if (!jspdfNs || !jspdfNs.jsPDF) {
+        if (format === 'pdf' && !(window.jspdf && window.jspdf.jsPDF)) {
             _regAlert('PDF library (jsPDF) failed to load. Reload the page and try again.', 'error');
             return;
         }
@@ -4118,8 +4029,8 @@ function exportRegisterPDF() {
             _regAlert('No attendance cycle selected. Pick a cycle and try again.', 'error');
             return;
         }
-        const siteF = _getSumSiteFilter();
-        const machF = _getSumMachineFilter();
+        const siteF        = _getSumSiteFilter();
+        const machF        = _getSumMachineFilter();
         const siteLabel    = _selectedSiteLabel();
         const machineLabel = _selectedMachineLabel();
         _setRegisterDownloadBusy(true);
@@ -4128,182 +4039,39 @@ function exportRegisterPDF() {
           const salWin = _registerSalaryWindow(cycle);
           _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
           try {
-            // Admin + failure → abort the download with a visible alert;
-            // never silently emit a Salary-less register for an admin.
+            // Admin + failure → abort with a visible alert; never emit
+            // a Salary-less register for an admin.
             const gate = _registerSalaryGate(rawSalary);
-            if (gate.abort) { _setRegisterDownloadBusy(false); return; }
+            if (gate.abort) return;
             const salaryData = gate.data;
-        const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
-        const dates = matrix.dates;
-        const numDateCols = dates.length;
-        if (matrix.filtered && (dates.length === 0 || matrix.rows.length === 0)) {
-            _regAlert('No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
-            return;
-        }
-        const includeSalary = !!salaryData;  // non-admin → no column
-
-        // A4 landscape in mm. Small symmetric side margins keep more of
-        // the printable 297mm available for the table itself.
-        const PAGE_W = 297, PAGE_H = 210;
-        const SIDE_MARGIN = 6;
-        const TOP_MARGIN  = 12;
-        const usableW = PAGE_W - 2 * SIDE_MARGIN;
-
-        // Column plan. 6 totals columns are fixed at 10mm each so three-
-        // digit counts (e.g. 100) and the wrapped "Total Days Present" /
-        // "No Week Off" / "Weekly Off" headers render cleanly. The Salary
-        // column (admin only) is fixed at 16mm so "1,00,000.00" fits on
-        // one line. Whatever remains goes to EMP ID / EMP NAME and the N
-        // date columns — each date column is an equal share, wide enough
-        // to comfortably print "NWO" at the chosen body font.
-        const TOTAL_COL_W  = 10;
-        const SALARY_COL_W = 16;
-        const totalsW = 6 * TOTAL_COL_W + (includeSalary ? SALARY_COL_W : 0);
-        const EMP_COL_W = 32;
-        const datesW = usableW - EMP_COL_W - totalsW;
-        const DATE_COL_W = datesW / numDateCols;
-
-        const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
-
-        // Two-row header. Row A: EMP (rowspan), Attendance Dates
-        // (colspan), six total headers (rowspan), optional Salary
-        // (rowspan). Row B: the day-of-month numbers. AutoTable renders
-        // both rows and repeats them on every page.
-        const headRowA = [
-            { content: 'EMP ID / EMP NAME', rowSpan: 2, styles: { halign: 'left', valign: 'middle' } },
-            { content: 'Attendance Dates', colSpan: numDateCols, styles: { halign: 'center' } }
-        ];
-        TOTAL_HEADERS.forEach(h => headRowA.push({ content: h, rowSpan: 2, styles: { halign: 'center', valign: 'middle' } }));
-        if (includeSalary) {
-            headRowA.push({ content: 'Salary', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } });
-        }
-        const headRowB = dates.map(d => ({
-            content: matrix.filtered ? d.label : String(d.dom),
-            styles: { halign: 'center' }
-        }));
-
-        // Body rows.
-        const body = matrix.rows.map(r => {
-            const row = [{ content: r.label, styles: { halign: 'left', fontStyle: 'bold' } }];
-            r.cells.forEach(c => row.push({ content: c || '', styles: { halign: 'center' } }));
-            [r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay].forEach(v =>
-                row.push({ content: String(v), styles: { halign: 'center' } })
-            );
-            if (includeSalary) {
-                row.push({
-                    content: _fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)),
-                    styles: { halign: 'right' }
-                });
+            const matrix = _buildRegisterMatrix(cycle, {
+                siteId: siteF, machineId: machF, scope: scope,
+            });
+            // Scope-empty is distinct from filter-empty: a vehicle
+            // report on a tenant with no vehicles stops here cleanly,
+            // and so does an employee report where filters match
+            // nothing.
+            if (matrix.rows.length === 0 ||
+                (matrix.filtered && matrix.dates.length === 0)) {
+                _regAlert(cfg.emptyMsg, 'error');
+                return;
             }
-            return row;
-        });
-
-        // Per-column widths so autoTable never overflows.
-        const columnStyles = { 0: { cellWidth: EMP_COL_W } };
-        for (let i = 0; i < numDateCols; i++) columnStyles[1 + i] = { cellWidth: DATE_COL_W };
-        for (let i = 0; i < 6; i++)             columnStyles[1 + numDateCols + i] = { cellWidth: TOTAL_COL_W };
-        if (includeSalary) columnStyles[1 + numDateCols + 6] = { cellWidth: SALARY_COL_W, halign: 'right' };
-
-        // Total Salary footer — rendered once on the last page only.
-        // autoTable foot cells accept colSpan so the label spans EMP +
-        // dates + totals (1 + N + 6) columns, with the sum under Salary.
-        const foot = includeSalary ? [[
-            { content: 'Total Salary', colSpan: 1 + numDateCols + 6, styles: { halign: 'right', fontStyle: 'bold' } },
-            { content: _fmtRupees(salaryData.total), styles: { halign: 'right', fontStyle: 'bold' } }
-        ]] : undefined;
-
-        const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
-
-        // Title + cycle line (drawn once at the top; autoTable starts below).
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(12);
-        doc.text('MONTHLY ATTENDANCE REGISTER', PAGE_W / 2, TOP_MARGIN, { align: 'center' });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(9);
-        doc.text('Attendance Cycle: ' + cycle.label, PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
-        // Filter line (only when a Site or Machine is picked) so the
-        // "no filters" PDF keeps the same header layout. When filtered
-        // AND the Salary column is shown, append the "full period, all
-        // sites" disclaimer so admins see that the figure isn't narrowed.
-        let tableStartY = TOP_MARGIN + 9;
-        if (matrix.filtered) {
-            const filterParts = [];
-            if (siteLabel)    filterParts.push('Site: '    + siteLabel);
-            if (machineLabel) filterParts.push('Machine: ' + machineLabel);
-            doc.setFontSize(8);
-            doc.text(filterParts.join('    '), PAGE_W / 2, TOP_MARGIN + 10, { align: 'center' });
-            tableStartY = TOP_MARGIN + 14;
-            if (includeSalary) {
-                doc.setFontSize(7);
-                doc.setTextColor(90, 90, 90);
-                doc.text('Salary is for the full period, all sites', PAGE_W / 2, TOP_MARGIN + 14, { align: 'center' });
-                doc.setTextColor(0, 0, 0);
-                tableStartY = TOP_MARGIN + 18;
-            }
-        }
-
-        doc.autoTable({
-            head: [headRowA, headRowB],
-            body: body,
-            foot: foot,
-            showFoot: 'lastPage',
-            startY: tableStartY,
-            margin: { left: SIDE_MARGIN, right: SIDE_MARGIN, top: TOP_MARGIN, bottom: 10 },
-            tableWidth: usableW,
-            showHead: 'everyPage',
-            // No row-splitting across pages — a row either fits on the
-            // current page or moves to the next one.
-            rowPageBreak: 'avoid',
-            styles: {
-                fontSize: 6.5,
-                cellPadding: 1,
-                lineWidth: 0.1,
-                lineColor: [60, 60, 60],
-                overflow: 'linebreak',   // wrap long names + total headers
-                valign: 'middle'
-            },
-            headStyles: {
-                fontSize: 7,
-                fontStyle: 'bold',
-                fillColor: [241, 245, 249],
-                textColor: [15, 23, 42],
-                lineWidth: 0.1,
-                lineColor: [60, 60, 60],
-                halign: 'center',
-                valign: 'middle'
-            },
-            footStyles: {
-                fontSize: 7,
-                fontStyle: 'bold',
-                fillColor: [241, 245, 249],
-                textColor: [15, 23, 42],
-                lineWidth: 0.1,
-                lineColor: [60, 60, 60]
-            },
-            columnStyles: columnStyles,
-            theme: 'grid'
-        });
-
-        // Partial / non-cycle range note — printed once, just under the
-        // Total Salary footer on the last page.
-        if (includeSalary && salaryData.note) {
-            const afterY = (doc.lastAutoTable && doc.lastAutoTable.finalY) || (PAGE_H - 10);
-            doc.setFont('helvetica', 'italic');
-            doc.setFontSize(7);
-            doc.setTextColor(90, 90, 90);
-            doc.text(salaryData.note, PAGE_W / 2, afterY + 4, { align: 'center' });
-            doc.setFont('helvetica', 'normal');
-            doc.setTextColor(0, 0, 0);
-        }
-
-        let fname = 'attendance_register_' + cycle.start + '_to_' + cycle.end;
-        if (matrix.filtered) {
-            if (siteLabel)    fname += '_site_'    + _slugForFile(siteLabel);
-            if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
-        }
-            doc.save(fname + '.pdf');
+            const cfgForRender = {
+                scope:        scope,
+                title:        cfg.title,
+                idHeader:     cfg.idHeader,
+                filePrefix:   cfg.filePrefix,
+                cycle:        cycle,
+                matrix:       matrix,
+                salaryData:   salaryData,
+                siteLabel:    siteLabel,
+                machineLabel: machineLabel,
+            };
+            if (format === 'xlsx') _renderRegisterExcel(cfgForRender);
+            else                   _renderRegisterPDF(cfgForRender);
           } catch (inner) {
-            _regAlert('Could not build the PDF register: ' + (inner && inner.message || inner), 'error');
+            _regAlert('Could not build the ' + (format === 'xlsx' ? 'Excel' : 'PDF') +
+                      ' register: ' + (inner && inner.message || inner), 'error');
           } finally {
             _setRegisterDownloadBusy(false);
           }
@@ -4312,9 +4080,284 @@ function exportRegisterPDF() {
         });
     } catch (outer) {
         _setRegisterDownloadBusy(false);
-        _regAlert('Could not start the PDF download: ' + (outer && outer.message || outer), 'error');
+        _regAlert('Could not start the download: ' + (outer && outer.message || outer), 'error');
     }
 }
+
+// ── Excel renderer — called by _runRegisterExport for either scope. ──
+function _renderRegisterExcel(cfg) {
+    const matrix       = cfg.matrix;
+    const dates        = matrix.dates;
+    const numDateCols  = dates.length;
+    const salaryData   = cfg.salaryData;
+    const includeSalary = !!salaryData;  // non-admin → no column
+    const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+    const numTotalCols  = TOTAL_HEADERS.length;
+    const firstTotalColIdx = 1 + numDateCols;
+    const salaryColIdx = includeSalary ? firstTotalColIdx + numTotalCols : -1;
+    const lastColIdx   = includeSalary ? salaryColIdx : (firstTotalColIdx + numTotalCols - 1);
+    const padBlanks = n => Array.from({ length: n }, () => '');
+
+    // ── Title rows (span every column) ──
+    const titleRow = [cfg.title, ...padBlanks(lastColIdx)];
+    const cycleRow = ['Attendance Cycle: ' + cfg.cycle.label, ...padBlanks(lastColIdx)];
+    const headerRows = [titleRow, cycleRow];
+    if (matrix.filtered) {
+        const parts = [];
+        if (cfg.siteLabel)    parts.push('Site: '    + cfg.siteLabel);
+        if (cfg.machineLabel) parts.push('Machine: ' + cfg.machineLabel);
+        headerRows.push([parts.join('  |  '), ...padBlanks(lastColIdx)]);
+        if (includeSalary) {
+            headerRows.push(['Salary is for the full period, all sites', ...padBlanks(lastColIdx)]);
+        }
+    }
+
+    // ── Two-row header per the register format ──
+    const headerA = [cfg.idHeader, 'Attendance Dates'];
+    for (let i = 1; i < numDateCols; i++) headerA.push('');
+    TOTAL_HEADERS.forEach(h => headerA.push(h));
+    if (includeSalary) headerA.push('Salary');
+    const headerB = [''];
+    dates.forEach(d => headerB.push(matrix.filtered ? d.label : d.dom));
+    for (let i = 0; i < numTotalCols; i++) headerB.push('');
+    if (includeSalary) headerB.push('');
+
+    const aoa = [...headerRows, headerA, headerB];
+    const headA_r = headerRows.length;
+    const headB_r = headA_r + 1;
+    matrix.rows.forEach(r => {
+        const row = [
+            r.label,
+            ...r.cells,
+            r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay
+        ];
+        if (includeSalary) {
+            row.push(_fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)));
+        }
+        aoa.push(row);
+    });
+    // Total Salary = sum of THIS report's rendered rows (not the server's
+    // grand total, which covers employees + vehicles together).
+    let totalSalaryRowIdx = -1;
+    let noteRowIdx = -1;
+    if (includeSalary) {
+        const scopedTotal = _sumScopedSalary(matrix.rows, salaryData);
+        totalSalaryRowIdx = aoa.length;
+        aoa.push(['Total Salary', ...padBlanks(numDateCols + numTotalCols), _fmtRupees(scopedTotal.toFixed(2))]);
+        if (salaryData.note) {
+            noteRowIdx = aoa.length;
+            aoa.push([salaryData.note, ...padBlanks(lastColIdx)]);
+        }
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const merges = [];
+    headerRows.forEach((_, i) => merges.push({ s: { r: i, c: 0 }, e: { r: i, c: lastColIdx } }));
+    merges.push({ s: { r: headA_r, c: 0 }, e: { r: headB_r, c: 0 } });
+    merges.push({ s: { r: headA_r, c: 1 }, e: { r: headA_r, c: numDateCols } });
+    for (let i = 0; i < numTotalCols; i++) {
+        const c = firstTotalColIdx + i;
+        merges.push({ s: { r: headA_r, c: c }, e: { r: headB_r, c: c } });
+    }
+    if (includeSalary) {
+        merges.push({ s: { r: headA_r, c: salaryColIdx }, e: { r: headB_r, c: salaryColIdx } });
+        merges.push({ s: { r: totalSalaryRowIdx, c: 0 }, e: { r: totalSalaryRowIdx, c: salaryColIdx - 1 } });
+        if (noteRowIdx > -1) {
+            merges.push({ s: { r: noteRowIdx, c: 0 }, e: { r: noteRowIdx, c: lastColIdx } });
+        }
+    }
+    ws['!merges'] = merges;
+    const dateColW = matrix.filtered && dates.some(d => d.label.includes('/')) ? 7 : 5;
+    const colWidths = [{ wch: 26 }];
+    for (let i = 0; i < numDateCols; i++) colWidths.push({ wch: dateColW });
+    for (let i = 0; i < numTotalCols; i++) colWidths.push({ wch: 10 });
+    if (includeSalary) colWidths.push({ wch: 14 });
+    ws['!cols'] = colWidths;
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Register');
+    let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+    if (matrix.filtered) {
+        if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
+        if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
+    }
+    XLSX.writeFile(wb, fname + '.xlsx');
+}
+
+// ── PDF renderer — called by _runRegisterExport for either scope. ──
+function _renderRegisterPDF(cfg) {
+    const jspdfNs      = window.jspdf;
+    const matrix       = cfg.matrix;
+    const dates        = matrix.dates;
+    const numDateCols  = dates.length;
+    const salaryData   = cfg.salaryData;
+    const includeSalary = !!salaryData;
+
+    // A4 landscape in mm. Small symmetric side margins keep more of
+    // the printable 297mm available for the table itself.
+    const PAGE_W = 297, PAGE_H = 210;
+    const SIDE_MARGIN = 6;
+    const TOP_MARGIN  = 12;
+    const usableW = PAGE_W - 2 * SIDE_MARGIN;
+
+    // Column plan: 6 totals × 10mm, Salary 16mm (when shown), EMP 32mm,
+    // dates share the rest. Works for a 31-day cycle + Salary column
+    // without horizontal overflow at the chosen fonts (6.5pt body /
+    // 7pt head with linebreak wrapping).
+    const TOTAL_COL_W  = 10;
+    const SALARY_COL_W = 16;
+    const totalsW = 6 * TOTAL_COL_W + (includeSalary ? SALARY_COL_W : 0);
+    const EMP_COL_W = 32;
+    const datesW = usableW - EMP_COL_W - totalsW;
+    const DATE_COL_W = datesW / numDateCols;
+
+    const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+
+    const headRowA = [
+        { content: cfg.idHeader, rowSpan: 2, styles: { halign: 'left', valign: 'middle' } },
+        { content: 'Attendance Dates', colSpan: numDateCols, styles: { halign: 'center' } }
+    ];
+    TOTAL_HEADERS.forEach(h => headRowA.push({ content: h, rowSpan: 2, styles: { halign: 'center', valign: 'middle' } }));
+    if (includeSalary) {
+        headRowA.push({ content: 'Salary', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } });
+    }
+    const headRowB = dates.map(d => ({
+        content: matrix.filtered ? d.label : String(d.dom),
+        styles: { halign: 'center' }
+    }));
+
+    const body = matrix.rows.map(r => {
+        const row = [{ content: r.label, styles: { halign: 'left', fontStyle: 'bold' } }];
+        r.cells.forEach(c => row.push({ content: c || '', styles: { halign: 'center' } }));
+        [r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay].forEach(v =>
+            row.push({ content: String(v), styles: { halign: 'center' } })
+        );
+        if (includeSalary) {
+            row.push({
+                content: _fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)),
+                styles: { halign: 'right' }
+            });
+        }
+        return row;
+    });
+
+    const columnStyles = { 0: { cellWidth: EMP_COL_W } };
+    for (let i = 0; i < numDateCols; i++) columnStyles[1 + i] = { cellWidth: DATE_COL_W };
+    for (let i = 0; i < 6; i++)             columnStyles[1 + numDateCols + i] = { cellWidth: TOTAL_COL_W };
+    if (includeSalary) columnStyles[1 + numDateCols + 6] = { cellWidth: SALARY_COL_W, halign: 'right' };
+
+    // Total Salary = sum of THIS report's rendered rows only.
+    const scopedTotal = includeSalary ? _sumScopedSalary(matrix.rows, salaryData) : 0;
+    const foot = includeSalary ? [[
+        { content: 'Total Salary', colSpan: 1 + numDateCols + 6, styles: { halign: 'right', fontStyle: 'bold' } },
+        { content: _fmtRupees(scopedTotal.toFixed(2)), styles: { halign: 'right', fontStyle: 'bold' } }
+    ]] : undefined;
+
+    const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text(cfg.title, PAGE_W / 2, TOP_MARGIN, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.text('Attendance Cycle: ' + cfg.cycle.label, PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
+    let tableStartY = TOP_MARGIN + 9;
+    if (matrix.filtered) {
+        const filterParts = [];
+        if (cfg.siteLabel)    filterParts.push('Site: '    + cfg.siteLabel);
+        if (cfg.machineLabel) filterParts.push('Machine: ' + cfg.machineLabel);
+        doc.setFontSize(8);
+        doc.text(filterParts.join('    '), PAGE_W / 2, TOP_MARGIN + 10, { align: 'center' });
+        tableStartY = TOP_MARGIN + 14;
+        if (includeSalary) {
+            doc.setFontSize(7);
+            doc.setTextColor(90, 90, 90);
+            doc.text('Salary is for the full period, all sites', PAGE_W / 2, TOP_MARGIN + 14, { align: 'center' });
+            doc.setTextColor(0, 0, 0);
+            tableStartY = TOP_MARGIN + 18;
+        }
+    }
+
+    doc.autoTable({
+        head: [headRowA, headRowB],
+        body: body,
+        foot: foot,
+        showFoot: 'lastPage',
+        startY: tableStartY,
+        margin: { left: SIDE_MARGIN, right: SIDE_MARGIN, top: TOP_MARGIN, bottom: 10 },
+        tableWidth: usableW,
+        showHead: 'everyPage',
+        rowPageBreak: 'avoid',
+        styles: {
+            fontSize: 6.5,
+            cellPadding: 1,
+            lineWidth: 0.1,
+            lineColor: [60, 60, 60],
+            overflow: 'linebreak',
+            valign: 'middle'
+        },
+        headStyles: {
+            fontSize: 7,
+            fontStyle: 'bold',
+            fillColor: [241, 245, 249],
+            textColor: [15, 23, 42],
+            lineWidth: 0.1,
+            lineColor: [60, 60, 60],
+            halign: 'center',
+            valign: 'middle'
+        },
+        footStyles: {
+            fontSize: 7,
+            fontStyle: 'bold',
+            fillColor: [241, 245, 249],
+            textColor: [15, 23, 42],
+            lineWidth: 0.1,
+            lineColor: [60, 60, 60]
+        },
+        columnStyles: columnStyles,
+        theme: 'grid'
+    });
+
+    if (includeSalary && salaryData.note) {
+        const afterY = (doc.lastAutoTable && doc.lastAutoTable.finalY) || (PAGE_H - 10);
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(7);
+        doc.setTextColor(90, 90, 90);
+        doc.text(salaryData.note, PAGE_W / 2, afterY + 4, { align: 'center' });
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(0, 0, 0);
+    }
+
+    let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+    if (matrix.filtered) {
+        if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
+        if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
+    }
+    doc.save(fname + '.pdf');
+}
+
+// Button wrappers.
+function exportRegisterExcel()       { _runRegisterExport('employees', 'xlsx'); }
+function exportRegisterPDF()         { _runRegisterExport('employees', 'pdf');  }
+function exportVehicleRegisterExcel(){ _runRegisterExport('vehicles',  'xlsx'); }
+function exportVehicleRegisterPDF()  { _runRegisterExport('vehicles',  'pdf');  }
+
+// Vehicle download dropdown (Excel / PDF). Toggle + outside-click close.
+function toggleVehDownloadMenu(evt) {
+    if (evt) evt.stopPropagation();
+    const m = document.getElementById('vehDownloadMenu');
+    if (!m) return;
+    m.style.display = (m.style.display === 'block' ? 'none' : 'block');
+}
+document.addEventListener('click', function(e) {
+    const m = document.getElementById('vehDownloadMenu');
+    const btn = document.getElementById('vehDownloadBtn');
+    if (m && m.style.display === 'block' &&
+        !(btn && (btn === e.target || btn.contains(e.target))) &&
+        !m.contains(e.target)) {
+        m.style.display = 'none';
+    }
+});
 
 /* ═══════════════════════════════════════════════
    UTILITY
