@@ -200,6 +200,13 @@ def income_list(request):
     if from_date or to_date:
         month = ''
 
+    # Clamp future dates to today (IST). Typed values bypass the picker.
+    _today_cap = _today_ist_fn()
+    if from_date and from_date > _today_cap:
+        from_date = _today_cap
+    if to_date and to_date > _today_cap:
+        to_date = _today_cap
+
     date_range_error = ''
     if from_date and to_date and to_date < from_date:
         date_range_error = 'To date is before From date — date range ignored.'
@@ -208,9 +215,8 @@ def income_list(request):
 
     # Default range = current month (1st → today IST) when nothing is set.
     if not (from_date or to_date):
-        _today_iso = _today_ist_fn()
-        from_date = _today_iso.replace(day=1)
-        to_date = _today_iso
+        from_date = _today_cap.replace(day=1)
+        to_date = _today_cap
 
     if cat_ids:
         incomes = incomes.filter(category_id__in=cat_ids)
@@ -1282,10 +1288,22 @@ def delete_incomes_by_sites(request):
     base_qs = exclude_salary_incomes(
         Income.objects.filter(admin_id=admin_id)
     ).filter(site_q)
-    # Scope to the on-screen From/To range so bulk delete never widens.
+    # Scope to the on-screen From/To range. Clamp future endpoints to today
+    # and reject invalid ranges so a bulk delete never widens.
     from finance.views import _parse_iso_date as _pid
+    from accounts.date_utils import today_ist as _ti
     _bd_from = _pid(request.POST.get('from_date'))
     _bd_to = _pid(request.POST.get('to_date'))
+    _bd_today = _ti()
+    if _bd_from and _bd_from > _bd_today:
+        _bd_from = _bd_today
+    if _bd_to and _bd_to > _bd_today:
+        _bd_to = _bd_today
+    if _bd_from and _bd_to and _bd_to < _bd_from:
+        return JsonResponse({
+            'success': False,
+            'error': 'To date is before From date — nothing was deleted.',
+        }, status=400)
     if _bd_from:
         base_qs = base_qs.filter(date__gte=_bd_from)
     if _bd_to:

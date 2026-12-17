@@ -323,6 +323,16 @@
             function guard(inp) {
                 if (!inp || inp._futureGuardBound) return;
                 inp._futureGuardBound = true;
+                // Force the HTML `max` attribute so the native picker greys
+                // out future days. Without this, browsers still render +days
+                // as clickable even when the JS listener below rejects them.
+                // Date inputs: MSG_TODAY. Month inputs: MSG_TODAY[:7].
+                if (MSG_TODAY) {
+                    var cap = (inp.type === 'month') ? MSG_TODAY.slice(0, 7) : MSG_TODAY;
+                    if (!inp.max || inp.max > cap) {
+                        try { inp.max = cap; } catch (e) {}
+                    }
+                }
                 var enforce = function() {
                     var max = inp.max || MSG_TODAY;
                     if (max && inp.value && inp.value > max) {
@@ -343,8 +353,8 @@
 
             function scan(root) {
                 if (!root || !root.querySelectorAll) return;
-                root.querySelectorAll('input[type="date"]').forEach(guard);
-                if (root.tagName === 'INPUT' && root.type === 'date') guard(root);
+                root.querySelectorAll('input[type="date"], input[type="month"]').forEach(guard);
+                if (root.tagName === 'INPUT' && (root.type === 'date' || root.type === 'month')) guard(root);
             }
 
             document.addEventListener('DOMContentLoaded', function() {

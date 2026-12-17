@@ -947,6 +947,13 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
     if from_date or to_date:
         month = ''
 
+    # Clamp future dates to today (IST). Typed values can bypass the picker.
+    _today_cap = today_ist()
+    if from_date and from_date > _today_cap:
+        from_date = _today_cap
+    if to_date and to_date > _today_cap:
+        to_date = _today_cap
+
     # Invalid range (to < from) — ignore both and surface an error via filters.
     date_range_error = ''
     if from_date and to_date and to_date < from_date:
@@ -961,13 +968,15 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
     ))
 
     exact_date = _parse_iso_date(request.GET.get('date'))
+    # Clamp ?date=YYYY-MM-DD (rare, typed) to today as well.
+    if exact_date and exact_date > _today_cap:
+        exact_date = _today_cap
 
     # Default date window = current month (1st of month → today IST) when no
     # date params were supplied at all. The user can then pick any past range.
     if not (exact_date or from_date or to_date):
-        _today = today_ist()
-        from_date = _today.replace(day=1)
-        to_date = _today
+        from_date = _today_cap.replace(day=1)
+        to_date = _today_cap
 
     # Cycle scope — the fresh default and the value the top-of-page
     # dropdown drives. Precedence order for the date window:
@@ -1470,10 +1479,21 @@ def delete_expenses_by_sites(request):
             site_q |= Q(location_site__iexact=collapsed)
 
     base_qs = Transaction.objects.filter(admin_id=admin_id, type='expense').filter(site_q)
-    # Scope to the From/To window that's on screen (if sent) so bulk delete
-    # never acts beyond what the user is looking at. Blank values → no clamp.
+    # Scope to the From/To window that's on screen (if sent). Clamp future
+    # endpoints to today (IST) and reject obviously-invalid ranges so a bulk
+    # delete never acts beyond what the user is looking at.
     _bd_from = _parse_iso_date(request.POST.get('from_date'))
     _bd_to = _parse_iso_date(request.POST.get('to_date'))
+    _bd_today = today_ist()
+    if _bd_from and _bd_from > _bd_today:
+        _bd_from = _bd_today
+    if _bd_to and _bd_to > _bd_today:
+        _bd_to = _bd_today
+    if _bd_from and _bd_to and _bd_to < _bd_from:
+        return JsonResponse({
+            'success': False,
+            'error': 'To date is before From date — nothing was deleted.',
+        }, status=400)
     if _bd_from:
         base_qs = base_qs.filter(date__gte=_bd_from)
     if _bd_to:
