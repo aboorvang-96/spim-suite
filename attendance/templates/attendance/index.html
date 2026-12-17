@@ -573,10 +573,15 @@
                     <select id="regCycleSelect" class="form-select w-full" onchange="onRegisterCycleChange()"></select>
                 </div>
                 <div style="display:flex; align-items:flex-end; gap:0.5rem;">
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="exportRegisterExcel()">Download Excel</button>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="exportRegisterPDF()">Download PDF</button>
+                    <button type="button" id="regDownloadExcelBtn" class="btn btn-secondary btn-sm" onclick="exportRegisterExcel()">Download Excel</button>
+                    <button type="button" id="regDownloadPDFBtn"   class="btn btn-secondary btn-sm" onclick="exportRegisterPDF()">Download PDF</button>
                 </div>
             </div>
+
+            <!-- Register download alerts land here — the Attendance tab's
+                 #attAlert is inside a hidden panel when the user is on
+                 Summary, so download errors were invisible there. -->
+            <div id="sumAlert" class="mt-3"></div>
 
             <div class="att-table-wrap">
                 <table class="att-table" id="summaryTable">
@@ -3791,21 +3796,70 @@ function _registerSalaryWindow(cycle) {
     const to   = document.getElementById('sumToDate')?.value   || cycle.end;
     return { from: from, to: to };
 }
+// Alerts for the register download go to the Summary tab's own
+// container — #attAlert lives in the Attendance tab, which is hidden
+// while the user is on Summary, so showAlert() there was invisible
+// (the original "button does nothing, no message" bug). This helper
+// prefers the Summary container, falls back to a window alert so the
+// admin ALWAYS sees the error even if the DOM id is missing.
+function _regAlert(msg, type) {
+    const id = document.getElementById('sumAlert') ? 'sumAlert' : 'attAlert';
+    const el = document.getElementById(id);
+    if (el) {
+        showAlert(id, msg, type || 'error');
+        return;
+    }
+    // Last-resort visible fallback.
+    try { window.alert(msg); } catch (e) {}
+}
+// Toggle both Download buttons between idle and "Preparing..." so the
+// admin gets immediate feedback that the click registered and nothing
+// gets double-clicked while the salary fetch runs.
+function _setRegisterDownloadBusy(busy) {
+    const ids = ['regDownloadExcelBtn', 'regDownloadPDFBtn'];
+    ids.forEach(function(id) {
+        const b = document.getElementById(id);
+        if (!b) return;
+        if (busy) {
+            if (b.dataset.origLabel == null) b.dataset.origLabel = b.textContent;
+            b.disabled = true;
+            b.textContent = 'Preparing…';
+        } else {
+            b.disabled = false;
+            if (b.dataset.origLabel != null) {
+                b.textContent = b.dataset.origLabel;
+                delete b.dataset.origLabel;
+            }
+        }
+    });
+}
 function _fetchRegisterSalary(from, to, cb) {
     // Resolves with the salary payload on success, with {error: "..."} on
     // any failure the caller can surface, or with null when the endpoint
     // returned 403 (non-admin) and the Salary column should simply be
     // omitted. Admins NEVER see null — a 500 / network error becomes
     // {error} so the caller can block the download instead of silently
-    // dropping the column.
+    // dropping the column. 30 s AbortController timeout so a hanging
+    // server surfaces instead of leaving the button stuck forever.
     const url = '/attendance/register-salary/?from=' + encodeURIComponent(from) +
                 '&to=' + encodeURIComponent(to) + '&t=' + Date.now();
-    fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+    const ctl = ('AbortController' in window) ? new AbortController() : null;
+    const timer = setTimeout(function() {
+        if (ctl) { try { ctl.abort(); } catch (e) {} }
+    }, 30000);
+    const settle = function(payload) {
+        clearTimeout(timer);
+        cb(payload);
+    };
+    fetch(url, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+        signal: ctl ? ctl.signal : undefined
+    })
         .then(function(r) {
             if (r.status === 403) return { _nonAdmin: true };
-            // Read the JSON body even on non-2xx so a structured
-            // {success:false, error:"…"} from the server is forwarded to
-            // the admin verbatim (naming the failing employee IDs).
+            // Read the JSON body even on non-2xx so a structured server
+            // error (success:false, error:"...") is forwarded verbatim.
             return r.json().then(function(j) {
                 if (!r.ok && j && !j.error) {
                     j = Object.assign({}, j, { error: 'Salary endpoint returned ' + r.status });
@@ -3818,10 +3872,10 @@ function _fetchRegisterSalary(from, to, cb) {
             });
         })
         .then(function(d) {
-            if (!d)             { cb({ error: 'Empty salary response' }); return; }
-            if (d._nonAdmin)    { cb(null); return; }
-            if (d._error)       { cb({ error: d._error }); return; }
-            if (!d.success)     { cb({ error: d.error || 'Salary endpoint reported failure' }); return; }
+            if (!d)             { settle({ error: 'Empty salary response' }); return; }
+            if (d._nonAdmin)    { settle(null); return; }
+            if (d._error)       { settle({ error: d._error }); return; }
+            if (!d.success)     { settle({ error: d.error || 'Salary endpoint reported failure' }); return; }
             // Match rows by BOTH empId and empPk so employees with a blank
             // employee_id still line up with the matrix rows (same fallback
             // the matrix uses for its own key).
@@ -3830,14 +3884,19 @@ function _fetchRegisterSalary(from, to, cb) {
                 if (r.empId) byKey[String(r.empId)] = r.salary;
                 if (r.empPk) byKey['pk:' + String(r.empPk)] = r.salary;
             });
-            cb({
+            settle({
                 byKey:       byKey,
                 total:       d.total,
                 isFullCycle: !!d.is_full_cycle,
                 note:        d.note || ''
             });
         })
-        .catch(function(e) { cb({ error: 'Network error loading salary: ' + (e && e.message || e) }); });
+        .catch(function(e) {
+            const aborted = e && (e.name === 'AbortError' || /aborted/i.test(String(e.message || '')));
+            settle({ error: aborted
+                ? 'Salary data request timed out after 30 seconds. Please retry.'
+                : 'Network error loading salary: ' + (e && e.message || e) });
+        });
 }
 // Admin + Salary payload gate. Admins MUST get the Salary column — if
 // the payload is an error, show it and tell the caller to abort. Non-
@@ -3845,10 +3904,8 @@ function _fetchRegisterSalary(from, to, cb) {
 function _registerSalaryGate(payload) {
     if (payload && payload.error) {
         if (typeof IS_ADMIN !== 'undefined' && IS_ADMIN) {
-            showAlert('attAlert',
-                'Could not load Salary data — register not downloaded. ' +
-                payload.error + ' Please retry in a moment.',
-                'error');
+            _regAlert('Could not load Salary data — register not downloaded. ' +
+                      payload.error + ' Please retry in a moment.', 'error');
             return { abort: true };
         }
         // Non-admin shouldn't see salary anyway; treat as no column.
@@ -3858,10 +3915,8 @@ function _registerSalaryGate(payload) {
     if (typeof IS_ADMIN !== 'undefined' && IS_ADMIN && payload === null) {
         // Admin got a 403 — misconfigured permissions. Hard-fail loudly
         // rather than silently emit a register with no Salary column.
-        showAlert('attAlert',
-            'Salary data is not available for this account (403). ' +
-            'Contact an administrator.',
-            'error');
+        _regAlert('Salary data is not available for this account (403). ' +
+                  'Contact an administrator.', 'error');
         return { abort: true };
     }
     return { abort: false, data: payload };
@@ -3887,30 +3942,39 @@ function _fmtRupees(s) {
 }
 
 function exportRegisterExcel() {
-    if (!window.XLSX) return;
-    const cycle = _selectedRegisterCycle();
-    if (!cycle) return;
-    // Guard the two prerequisites — employees list and cycle-window
-    // attendance rows — before building the matrix. Nesting the two
-    // existing helpers avoids duplicating any fetch logic.
-    const siteF = _getSumSiteFilter();
-    const machF = _getSumMachineFilter();
-    const siteLabel    = _selectedSiteLabel();
-    const machineLabel = _selectedMachineLabel();
-    _ensureEmployeesLoaded(function() {
-    ensureServerDataFetched(cycle.start, cycle.end, function() {
-      const salWin = _registerSalaryWindow(cycle);
-      _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
-        // Admin + failure → abort the download with a visible alert;
-        // never silently emit a Salary-less register for an admin.
-        const gate = _registerSalaryGate(rawSalary);
-        if (gate.abort) return;
-        const salaryData = gate.data;
+    try {
+        if (!window.XLSX) {
+            _regAlert('Excel library (XLSX) failed to load. Reload the page and try again.', 'error');
+            return;
+        }
+        const cycle = _selectedRegisterCycle();
+        if (!cycle) {
+            _regAlert('No attendance cycle selected. Pick a cycle and try again.', 'error');
+            return;
+        }
+        // Guard the two prerequisites — employees list and cycle-window
+        // attendance rows — before building the matrix. Nesting the two
+        // existing helpers avoids duplicating any fetch logic.
+        const siteF = _getSumSiteFilter();
+        const machF = _getSumMachineFilter();
+        const siteLabel    = _selectedSiteLabel();
+        const machineLabel = _selectedMachineLabel();
+        _setRegisterDownloadBusy(true);
+        _ensureEmployeesLoaded(function() {
+        ensureServerDataFetched(cycle.start, cycle.end, function() {
+          const salWin = _registerSalaryWindow(cycle);
+          _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
+          try {
+            // Admin + failure → abort the download with a visible alert;
+            // never silently emit a Salary-less register for an admin.
+            const gate = _registerSalaryGate(rawSalary);
+            if (gate.abort) { _setRegisterDownloadBusy(false); return; }
+            const salaryData = gate.data;
         const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
         if (matrix.filtered && (dates.length === 0 || matrix.rows.length === 0)) {
-            showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
+            _regAlert('No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
             return;
         }
         const includeSalary = !!salaryData;  // non-admin → no column
@@ -4023,39 +4087,57 @@ function exportRegisterExcel() {
             if (siteLabel)    fname += '_site_'    + _slugForFile(siteLabel);
             if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
         }
-        XLSX.writeFile(wb, fname + '.xlsx');
-      });
-    });
-    });
+            XLSX.writeFile(wb, fname + '.xlsx');
+          } catch (inner) {
+            _regAlert('Could not build the Excel register: ' + (inner && inner.message || inner), 'error');
+          } finally {
+            _setRegisterDownloadBusy(false);
+          }
+          });
+        });
+        });
+    } catch (outer) {
+        _setRegisterDownloadBusy(false);
+        _regAlert('Could not start the Excel download: ' + (outer && outer.message || outer), 'error');
+    }
 }
 
 function exportRegisterPDF() {
-    // jsPDF 2.3.1 + jsPDF-AutoTable 3.5.31. Separate from the drawer PDFs
-    // (still html2pdf screenshots) so a 31-day cycle + 7 summary columns
-    // can be laid out as a real table that fits A4 landscape with no
-    // horizontal overflow and no split rows.
-    const jspdfNs = window.jspdf;
-    if (!jspdfNs || !jspdfNs.jsPDF) return;
-    const cycle = _selectedRegisterCycle();
-    if (!cycle) return;
-    const siteF = _getSumSiteFilter();
-    const machF = _getSumMachineFilter();
-    const siteLabel    = _selectedSiteLabel();
-    const machineLabel = _selectedMachineLabel();
-    _ensureEmployeesLoaded(function() {
-    ensureServerDataFetched(cycle.start, cycle.end, function() {
-      const salWin = _registerSalaryWindow(cycle);
-      _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
-        // Admin + failure → abort the download with a visible alert;
-        // never silently emit a Salary-less register for an admin.
-        const gate = _registerSalaryGate(rawSalary);
-        if (gate.abort) return;
-        const salaryData = gate.data;
+    try {
+        // jsPDF 2.3.1 + jsPDF-AutoTable 3.5.31. Separate from the drawer PDFs
+        // (still html2pdf screenshots) so a 31-day cycle + 7 summary columns
+        // can be laid out as a real table that fits A4 landscape with no
+        // horizontal overflow and no split rows.
+        const jspdfNs = window.jspdf;
+        if (!jspdfNs || !jspdfNs.jsPDF) {
+            _regAlert('PDF library (jsPDF) failed to load. Reload the page and try again.', 'error');
+            return;
+        }
+        const cycle = _selectedRegisterCycle();
+        if (!cycle) {
+            _regAlert('No attendance cycle selected. Pick a cycle and try again.', 'error');
+            return;
+        }
+        const siteF = _getSumSiteFilter();
+        const machF = _getSumMachineFilter();
+        const siteLabel    = _selectedSiteLabel();
+        const machineLabel = _selectedMachineLabel();
+        _setRegisterDownloadBusy(true);
+        _ensureEmployeesLoaded(function() {
+        ensureServerDataFetched(cycle.start, cycle.end, function() {
+          const salWin = _registerSalaryWindow(cycle);
+          _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
+          try {
+            // Admin + failure → abort the download with a visible alert;
+            // never silently emit a Salary-less register for an admin.
+            const gate = _registerSalaryGate(rawSalary);
+            if (gate.abort) { _setRegisterDownloadBusy(false); return; }
+            const salaryData = gate.data;
         const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
         if (matrix.filtered && (dates.length === 0 || matrix.rows.length === 0)) {
-            showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
+            _regAlert('No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
             return;
         }
         const includeSalary = !!salaryData;  // non-admin → no column
@@ -4219,10 +4301,19 @@ function exportRegisterPDF() {
             if (siteLabel)    fname += '_site_'    + _slugForFile(siteLabel);
             if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
         }
-        doc.save(fname + '.pdf');
-      });
-    });
-    });
+            doc.save(fname + '.pdf');
+          } catch (inner) {
+            _regAlert('Could not build the PDF register: ' + (inner && inner.message || inner), 'error');
+          } finally {
+            _setRegisterDownloadBusy(false);
+          }
+          });
+        });
+        });
+    } catch (outer) {
+        _setRegisterDownloadBusy(false);
+        _regAlert('Could not start the PDF download: ' + (outer && outer.message || outer), 'error');
+    }
 }
 
 /* ═══════════════════════════════════════════════
