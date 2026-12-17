@@ -3742,6 +3742,7 @@ function _buildRegisterMatrix(cycle, opts) {
         });
         return {
             label: (emp.id || '') + ' / ' + (emp.name || ''),
+            empPk: emp.pk || null,
             cells: cells,
             present:    totals.Present,
             noWeekOff:  totals['No Week Off'],
@@ -3775,6 +3776,60 @@ function _ensureEmployeesLoaded(cb) {
     .catch(function() { cb(); });
 }
 
+/* ═══ Salary column helpers ═══
+   Pulls per-employee salary for [from, to] (IST, server-clamped to today)
+   from /attendance/register-salary/, keyed by empId for the row match.
+   The endpoint is admin-only; a non-OK response (incl. 403) resolves to
+   null and the caller skips the Salary column + Total Salary row. All
+   math lives on the server inside compute_daily_salary_for_attendance —
+   the client only renders what the shared helper returns. */
+function _registerSalaryWindow(cycle) {
+    // The salary window is always the admin's selected From/To (or the
+    // cycle when they're blank). Site/Machine filters do NOT narrow it:
+    // per spec, salary is for the full period, all sites.
+    const from = document.getElementById('sumFromDate')?.value || cycle.start;
+    const to   = document.getElementById('sumToDate')?.value   || cycle.end;
+    return { from: from, to: to };
+}
+function _fetchRegisterSalary(from, to, cb) {
+    const url = '/attendance/register-salary/?from=' + encodeURIComponent(from) +
+                '&to=' + encodeURIComponent(to) + '&t=' + Date.now();
+    fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+        .then(function(r) { return r.ok ? r.json() : null; })
+        .then(function(d) {
+            if (!d || !d.success) { cb(null); return; }
+            // Match rows by BOTH empId and empPk so employees with a blank
+            // employee_id still line up with the matrix rows (same fallback
+            // the matrix uses for its own key).
+            const byKey = {};
+            (d.rows || []).forEach(function(r) {
+                if (r.empId) byKey[String(r.empId)] = r.salary;
+                if (r.empPk) byKey['pk:' + String(r.empPk)] = r.salary;
+            });
+            cb({ byKey: byKey, total: d.total });
+        })
+        .catch(function() { cb(null); });
+}
+function _registerSalaryFor(rowLabel, empPk, salaryData) {
+    // rowLabel is 'EMPID / NAME' — matrix builds it from emp.id first; we
+    // try the empId prefix, then the pk fallback. Missing → '' so the cell
+    // stays blank (admins without salary configured see 0.00 from server).
+    if (!salaryData) return '';
+    const empIdPart = (rowLabel.split(' / ')[0] || '').trim();
+    if (empIdPart && salaryData.byKey[empIdPart] != null) return salaryData.byKey[empIdPart];
+    if (empPk != null && salaryData.byKey['pk:' + String(empPk)] != null) {
+        return salaryData.byKey['pk:' + String(empPk)];
+    }
+    return '0.00';
+}
+function _fmtRupees(s) {
+    // "6000.00" → "6,000.00". Non-numeric → blank.
+    if (s == null || s === '') return '';
+    const n = Number(String(s).replace(/,/g, ''));
+    if (!isFinite(n)) return '';
+    return n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 function exportRegisterExcel() {
     if (!window.XLSX) return;
     const cycle = _selectedRegisterCycle();
@@ -3788,6 +3843,8 @@ function exportRegisterExcel() {
     const machineLabel = _selectedMachineLabel();
     _ensureEmployeesLoaded(function() {
     ensureServerDataFetched(cycle.start, cycle.end, function() {
+      const salWin = _registerSalaryWindow(cycle);
+      _fetchRegisterSalary(salWin.from, salWin.to, function(salaryData) {
         const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
@@ -3795,12 +3852,16 @@ function exportRegisterExcel() {
             showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
             return;
         }
+        const includeSalary = !!salaryData;  // admin-only; non-200 → skip
         // Six per-status total columns replace the old Remarks column.
         // Order is fixed by the spec and must match the PDF exactly.
         const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
         const numTotalCols  = TOTAL_HEADERS.length;
         const firstTotalColIdx = 1 + numDateCols;         // 0-based column index of first total
-        const lastColIdx       = firstTotalColIdx + numTotalCols - 1;
+        // Salary is the last column (admin only). When hidden, lastColIdx
+        // stays at the Half Day column so pre-salary downloads match.
+        const salaryColIdx = includeSalary ? firstTotalColIdx + numTotalCols : -1;
+        const lastColIdx   = includeSalary ? salaryColIdx : (firstTotalColIdx + numTotalCols - 1);
         const padBlanks = n => Array.from({ length: n }, () => '');
 
         // ── Title rows (span every column) ──
@@ -3814,17 +3875,24 @@ function exportRegisterExcel() {
             if (siteLabel)    parts.push('Site: '    + siteLabel);
             if (machineLabel) parts.push('Machine: ' + machineLabel);
             headerRows.push([parts.join('  |  '), ...padBlanks(lastColIdx)]);
+            // Salary disclaimer — only when filtered AND the Salary column
+            // is shown, so admins see that the figure is not narrowed.
+            if (includeSalary) {
+                headerRows.push(['Salary is for the full period, all sites', ...padBlanks(lastColIdx)]);
+            }
         }
 
         // ── Two-row header per the register format ──
         const headerA = ['EMP ID / EMP NAME', 'Attendance Dates'];
         for (let i = 1; i < numDateCols; i++) headerA.push('');
         TOTAL_HEADERS.forEach(h => headerA.push(h));
+        if (includeSalary) headerA.push('Salary');
         const headerB = [''];
         // Unfiltered: keep the integer day numbers the previous export
         // emitted (so byte-identical to the pre-filter download).
         dates.forEach(d => headerB.push(matrix.filtered ? d.label : d.dom));
         for (let i = 0; i < numTotalCols; i++) headerB.push('');
+        if (includeSalary) headerB.push('');
 
         const aoa = [...headerRows, headerA, headerB];
         // Header rows fall on indices 0..(headerRows.length-1); the two-row
@@ -3832,12 +3900,25 @@ function exportRegisterExcel() {
         const headA_r = headerRows.length;        // row index of headerA
         const headB_r = headA_r + 1;              // row index of headerB
         matrix.rows.forEach(r => {
-            aoa.push([
+            const row = [
                 r.label,
                 ...r.cells,
                 r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay
-            ]);
+            ];
+            if (includeSalary) {
+                row.push(_fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)));
+            }
+            aoa.push(row);
         });
+        // Total Salary row — rendered once at the bottom when the Salary
+        // column is present. Label spans EMP + dates + totals; grand total
+        // sits under the Salary column.
+        let totalSalaryRowIdx = -1;
+        if (includeSalary) {
+            totalSalaryRowIdx = aoa.length;
+            const row = ['Total Salary', ...padBlanks(numDateCols + numTotalCols), _fmtRupees(salaryData.total)];
+            aoa.push(row);
+        }
 
         const ws = XLSX.utils.aoa_to_sheet(aoa);
         const merges = [];
@@ -3848,6 +3929,11 @@ function exportRegisterExcel() {
             const c = firstTotalColIdx + i;
             merges.push({ s: { r: headA_r, c: c }, e: { r: headB_r, c: c } });
         }
+        if (includeSalary) {
+            merges.push({ s: { r: headA_r, c: salaryColIdx }, e: { r: headB_r, c: salaryColIdx } });
+            // "Total Salary" label spans EMP + date + totals columns.
+            merges.push({ s: { r: totalSalaryRowIdx, c: 0 }, e: { r: totalSalaryRowIdx, c: salaryColIdx - 1 } });
+        }
         ws['!merges'] = merges;
         // Column widths: label wide, date cells narrow (a touch wider when
         // showing "DD/MM"), total cells readable.
@@ -3855,6 +3941,7 @@ function exportRegisterExcel() {
         const colWidths = [{ wch: 26 }];
         for (let i = 0; i < numDateCols; i++) colWidths.push({ wch: dateColW });
         for (let i = 0; i < numTotalCols; i++) colWidths.push({ wch: 10 });
+        if (includeSalary) colWidths.push({ wch: 14 });
         ws['!cols'] = colWidths;
 
         const wb = XLSX.utils.book_new();
@@ -3867,6 +3954,7 @@ function exportRegisterExcel() {
             if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
         }
         XLSX.writeFile(wb, fname + '.xlsx');
+      });
     });
     });
 }
@@ -3886,6 +3974,8 @@ function exportRegisterPDF() {
     const machineLabel = _selectedMachineLabel();
     _ensureEmployeesLoaded(function() {
     ensureServerDataFetched(cycle.start, cycle.end, function() {
+      const salWin = _registerSalaryWindow(cycle);
+      _fetchRegisterSalary(salWin.from, salWin.to, function(salaryData) {
         const matrix = _buildRegisterMatrix(cycle, { siteId: siteF, machineId: machF });
         const dates = matrix.dates;
         const numDateCols = dates.length;
@@ -3893,6 +3983,7 @@ function exportRegisterPDF() {
             showAlert('attAlert', 'No attendance records match the selected Site/Machine in this cycle. Nothing to download.', 'error');
             return;
         }
+        const includeSalary = !!salaryData;  // admin-only; non-200 → skip
 
         // A4 landscape in mm. Small symmetric side margins keep more of
         // the printable 297mm available for the table itself.
@@ -3903,12 +3994,14 @@ function exportRegisterPDF() {
 
         // Column plan. 6 totals columns are fixed at 10mm each so three-
         // digit counts (e.g. 100) and the wrapped "Total Days Present" /
-        // "No Week Off" / "Weekly Off" headers render cleanly. Whatever
-        // remains goes to EMP ID / EMP NAME (floor 28mm) and the N date
-        // columns — each date column is an equal share, floored at a
-        // width that comfortably prints "NWO" at the chosen body font.
-        const TOTAL_COL_W = 10;
-        const totalsW = 6 * TOTAL_COL_W;
+        // "No Week Off" / "Weekly Off" headers render cleanly. The Salary
+        // column (admin only) is fixed at 16mm so "1,00,000.00" fits on
+        // one line. Whatever remains goes to EMP ID / EMP NAME and the N
+        // date columns — each date column is an equal share, wide enough
+        // to comfortably print "NWO" at the chosen body font.
+        const TOTAL_COL_W  = 10;
+        const SALARY_COL_W = 16;
+        const totalsW = 6 * TOTAL_COL_W + (includeSalary ? SALARY_COL_W : 0);
         const EMP_COL_W = 32;
         const datesW = usableW - EMP_COL_W - totalsW;
         const DATE_COL_W = datesW / numDateCols;
@@ -3916,14 +4009,17 @@ function exportRegisterPDF() {
         const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
 
         // Two-row header. Row A: EMP (rowspan), Attendance Dates
-        // (colspan), six total headers (rowspan). Row B: the day-of-month
-        // numbers. AutoTable renders both rows and repeats them on every
-        // page.
+        // (colspan), six total headers (rowspan), optional Salary
+        // (rowspan). Row B: the day-of-month numbers. AutoTable renders
+        // both rows and repeats them on every page.
         const headRowA = [
             { content: 'EMP ID / EMP NAME', rowSpan: 2, styles: { halign: 'left', valign: 'middle' } },
             { content: 'Attendance Dates', colSpan: numDateCols, styles: { halign: 'center' } }
         ];
         TOTAL_HEADERS.forEach(h => headRowA.push({ content: h, rowSpan: 2, styles: { halign: 'center', valign: 'middle' } }));
+        if (includeSalary) {
+            headRowA.push({ content: 'Salary', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } });
+        }
         const headRowB = dates.map(d => ({
             content: matrix.filtered ? d.label : String(d.dom),
             styles: { halign: 'center' }
@@ -3936,6 +4032,12 @@ function exportRegisterPDF() {
             [r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay].forEach(v =>
                 row.push({ content: String(v), styles: { halign: 'center' } })
             );
+            if (includeSalary) {
+                row.push({
+                    content: _fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)),
+                    styles: { halign: 'right' }
+                });
+            }
             return row;
         });
 
@@ -3943,6 +4045,15 @@ function exportRegisterPDF() {
         const columnStyles = { 0: { cellWidth: EMP_COL_W } };
         for (let i = 0; i < numDateCols; i++) columnStyles[1 + i] = { cellWidth: DATE_COL_W };
         for (let i = 0; i < 6; i++)             columnStyles[1 + numDateCols + i] = { cellWidth: TOTAL_COL_W };
+        if (includeSalary) columnStyles[1 + numDateCols + 6] = { cellWidth: SALARY_COL_W, halign: 'right' };
+
+        // Total Salary footer — rendered once on the last page only.
+        // autoTable foot cells accept colSpan so the label spans EMP +
+        // dates + totals (1 + N + 6) columns, with the sum under Salary.
+        const foot = includeSalary ? [[
+            { content: 'Total Salary', colSpan: 1 + numDateCols + 6, styles: { halign: 'right', fontStyle: 'bold' } },
+            { content: _fmtRupees(salaryData.total), styles: { halign: 'right', fontStyle: 'bold' } }
+        ]] : undefined;
 
         const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
@@ -3954,7 +4065,9 @@ function exportRegisterPDF() {
         doc.setFontSize(9);
         doc.text('Attendance Cycle: ' + cycle.label, PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
         // Filter line (only when a Site or Machine is picked) so the
-        // "no filters" PDF keeps the same header layout.
+        // "no filters" PDF keeps the same header layout. When filtered
+        // AND the Salary column is shown, append the "full period, all
+        // sites" disclaimer so admins see that the figure isn't narrowed.
         let tableStartY = TOP_MARGIN + 9;
         if (matrix.filtered) {
             const filterParts = [];
@@ -3963,11 +4076,20 @@ function exportRegisterPDF() {
             doc.setFontSize(8);
             doc.text(filterParts.join('    '), PAGE_W / 2, TOP_MARGIN + 10, { align: 'center' });
             tableStartY = TOP_MARGIN + 14;
+            if (includeSalary) {
+                doc.setFontSize(7);
+                doc.setTextColor(90, 90, 90);
+                doc.text('Salary is for the full period, all sites', PAGE_W / 2, TOP_MARGIN + 14, { align: 'center' });
+                doc.setTextColor(0, 0, 0);
+                tableStartY = TOP_MARGIN + 18;
+            }
         }
 
         doc.autoTable({
             head: [headRowA, headRowB],
             body: body,
+            foot: foot,
+            showFoot: 'lastPage',
             startY: tableStartY,
             margin: { left: SIDE_MARGIN, right: SIDE_MARGIN, top: TOP_MARGIN, bottom: 10 },
             tableWidth: usableW,
@@ -3993,6 +4115,14 @@ function exportRegisterPDF() {
                 halign: 'center',
                 valign: 'middle'
             },
+            footStyles: {
+                fontSize: 7,
+                fontStyle: 'bold',
+                fillColor: [241, 245, 249],
+                textColor: [15, 23, 42],
+                lineWidth: 0.1,
+                lineColor: [60, 60, 60]
+            },
             columnStyles: columnStyles,
             theme: 'grid'
         });
@@ -4003,6 +4133,7 @@ function exportRegisterPDF() {
             if (machineLabel) fname += '_machine_' + _slugForFile(machineLabel);
         }
         doc.save(fname + '.pdf');
+      });
     });
     });
 }

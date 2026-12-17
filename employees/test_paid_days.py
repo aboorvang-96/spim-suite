@@ -26,14 +26,16 @@ class DailyBasisPaidDaysTests(SimpleTestCase):
         self.assertEqual(r['paid_days'], Decimal('12'))
         self.assertEqual(r['attendance_earnings'], Decimal('12000.00'))
 
-    def test_daily_half_day_not_counted(self):
+    def test_daily_half_day_pays_half(self):
+        # Daily rule (2026-12): Present + Week Off + 0.5 × Half Day.
+        # 10 P + 4 HD (=2) → 12 paid days × ₹500 = ₹6,000.
         r = summarize_paid_days(
             {'present': 10, 'half_day': 4},
             is_daily=True, rate=500, cycle_days=CYCLE_DAYS,
         )
-        self.assertEqual(r['paid_days'], Decimal('10'))
-        self.assertEqual(r['attendance_earnings'], Decimal('5000.00'))
-        self.assertEqual(day_weight('half_day', True), Decimal('0'))
+        self.assertEqual(r['paid_days'], Decimal('12'))
+        self.assertEqual(r['attendance_earnings'], Decimal('6000.00'))
+        self.assertEqual(day_weight('half_day', True), Decimal('0.5'))
         self.assertEqual(day_weight('holiday', True), Decimal('0'))
 
     def test_daily_week_off_counted_with_zero_present(self):

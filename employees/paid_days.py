@@ -20,11 +20,12 @@ STATUSES = ('present', 'week_off', 'holiday', 'half_day', 'leave', 'no_week_off'
 # DO NOT inline this formula elsewhere. Daily: Present + WeekOff only. Monthly: Present + WeekOff + Holiday + 0.5*HalfDay.
 # Any status not listed (leave, no_week_off, unknown) pays 0.
 PAY_WEIGHTS = {
-    True: {  # daily_basis
+    True: {  # daily_basis — Present + Week Off + 0.5 × Half Day (Holiday unpaid).
         'present':  Decimal('1'),
         'week_off': Decimal('1'),
+        'half_day': Decimal('0.5'),
     },
-    False: {  # monthly (base_salary)
+    False: {  # monthly (base_salary) — Present + Week Off + Holiday + 0.5 × Half Day.
         'present':  Decimal('1'),
         'week_off': Decimal('1'),
         'holiday':  Decimal('1'),

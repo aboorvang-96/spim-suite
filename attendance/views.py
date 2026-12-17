@@ -817,3 +817,81 @@ def salary_tab(request):
         'salary_income_rows':    salary_income_rows,
         'total_salary_income':   total_salary_income,
     })
+
+
+# ═════════ Monthly Register — per-employee salary for the Salary column ═════
+# The Monthly Attendance Register's download adds a per-row Salary and a
+# Total Salary footer. Numbers come from the one authoritative helper
+# (employees.views.compute_daily_salary_for_attendance) so the register
+# never diverges from Salary Management. Admin-only; silently 403 for
+# everyone else so the download skips the column.
+@login_required
+def register_salary(request):
+    """Return per-employee attendance-based salary over [from, to] (IST).
+
+    GET params:
+      from=YYYY-MM-DD, to=YYYY-MM-DD (required)
+
+    Response:
+      {success: True, rows: [{empId, empPk, salary}], total: "X.XX"}
+    """
+    from accounts.date_utils import today_ist
+    from employees.views import compute_daily_salary_for_attendance
+    from decimal import Decimal as _D
+
+    if not bool(getattr(request.user, 'is_admin', False)):
+        return HttpResponseForbidden('Admin only')
+
+    admin_id = get_admin_id(request.user)
+    try:
+        start = datetime.datetime.strptime(request.GET.get('from', ''), '%Y-%m-%d').date()
+        end   = datetime.datetime.strptime(request.GET.get('to',   ''), '%Y-%m-%d').date()
+    except ValueError:
+        return JsonResponse({'success': False, 'error': 'Invalid from/to'}, status=400)
+
+    # Clamp future endpoints to today IST so the register never pays for
+    # days that haven't happened yet. Then bail out gracefully on an empty
+    # or inverted window.
+    today = today_ist()
+    if end > today:
+        end = today
+    if start > today:
+        start = today
+    if end < start:
+        return JsonResponse({'success': True, 'rows': [], 'total': '0.00'})
+
+    # Pull every attendance row for this tenant in [start, end]. For each
+    # row we call compute_daily_salary_for_attendance, the same helper the
+    # Salary dashboard uses — including resolve_cycle_rate's monthly
+    # SalaryUpdate snapshot fallback. No Site/Machine filter here: Salary
+    # is always "full period, all sites" per the spec.
+    qs = (
+        AttendanceRecord.objects
+        .filter(employee__admin_id=admin_id, date__gte=start, date__lte=end)
+        .select_related('employee')
+    )
+    per_emp = {}  # emp.pk → {empId, empPk, total: Decimal}
+    for att in qs.iterator():
+        emp = att.employee
+        amt = compute_daily_salary_for_attendance(att) or _D('0.00')
+        slot = per_emp.setdefault(emp.pk, {
+            'empId':  emp.employee_id or '',
+            'empPk':  emp.pk,
+            'total':  _D('0.00'),
+        })
+        slot['total'] += amt
+
+    rows = [
+        {
+            'empId':  v['empId'],
+            'empPk':  v['empPk'],
+            'salary': f"{v['total'].quantize(_D('0.01')):.2f}",
+        }
+        for v in per_emp.values()
+    ]
+    grand = sum((v['total'] for v in per_emp.values()), _D('0.00'))
+    return JsonResponse({
+        'success': True,
+        'rows':    rows,
+        'total':   f"{grand.quantize(_D('0.01')):.2f}",
+    })
