@@ -427,33 +427,33 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
             })
         g['card_rows'] = _combined
 
-        # ONE ROW PER ENTRY — the live row list rendered in the card View.
-        # Each income and each expense is its own row; order is
-        # (date ASC, id ASC) so 17 entries render as 17 rows. No merging.
-        entries = []
-        for _inc in g['income_rows']:
-            entries.append({
-                'kind':    'income',
-                'date':    _inc['date'],
-                'sort_id': int(_inc.get('id') or 0),
-                'id':      _inc.get('id'),
-                'amount':  _inc.get('amount') or _D('0'),
-                'from_account': _inc.get('from_account') or '',
-                'to_account':   _inc.get('to_account') or '',
-            })
-        for _t in g['transactions']:
-            cat = _day_row_cat(getattr(_t, 'expense_category', '') or '')
-            entries.append({
-                'kind':    'expense',
-                'date':    _t.date,
-                'sort_id': int(_t.pk or 0),
-                'id':      _t.pk,
-                'amount':  _t.amount or _D('0'),
-                'category': cat,
-                'remarks': _t.description or '',
-            })
-        entries.sort(key=lambda r: (r['date'] or _dt.date.min, r['sort_id']))
-        g['entry_rows'] = entries
+        # ONE ROW PER DATE (asc) — shared grouping between screen and
+        # downloads. Per-category sums land in their own columns; income
+        # on the same date fills Credit / From / To; multi-entry dates
+        # expand to individual Edit/Del rows. Database entries stay
+        # separate — this is a display/export group.
+        from finance.services.card_groups import group_card_rows as _grp
+        _exp_items = [{
+            'id':       _t.pk,
+            'date':     _t.date,
+            'amount':   _t.amount or _D('0'),
+            'category': _day_row_cat(getattr(_t, 'expense_category', '') or ''),
+            'remarks':  _t.description or '',
+        } for _t in g['transactions']]
+        _inc_items = [{
+            'id':           _inc.get('id'),
+            'date':         _inc['date'],
+            'amount':       _inc.get('amount') or _D('0'),
+            'from_account': _inc.get('from_account') or '',
+            'to_account':   _inc.get('to_account') or '',
+            'remarks':      '',
+        } for _inc in g['income_rows']]
+        _grouped = _grp(_exp_items, _inc_items)
+        g['entry_rows']      = _grouped['rows']
+        g['cat_totals']      = _grouped['cat_totals']
+        g['cat_total_list']  = _grouped['cat_total_list']
+        g['entry_debit']     = _grouped['debit_total']
+        g['entry_credit']    = _grouped['credit_total']
         # Per-site cycle breakdown — fed to the card via data-monthly so
         # the card's cycle dropdown can repaint Credit/Debit/Balance tiles
         # without a round-trip. Key kept as 'YYYY-MM' (the cycle END month)
@@ -1893,11 +1893,11 @@ def _render_expenses_pdf(request):
     for g in sites_grouped:
         story.append(Spacer(1, 6))
         story.append(Paragraph(
-            f"<b>{_esc(g['site'])}</b> &nbsp;·&nbsp; "
-            f"Opening ₹{float(g['opening']):,.2f} &nbsp;·&nbsp; "
-            f"Credit ₹{float(g['credit']):,.2f} &nbsp;·&nbsp; "
-            f"Debit ₹{float(g['debit']):,.2f} &nbsp;·&nbsp; "
-            f"Balance ₹{float(g['balance']):,.2f}",
+            f"<b>{_esc(g['site'])}</b> &nbsp;&middot;&nbsp; "
+            f"Opening Rs {float(g['opening']):,.2f} &nbsp;&middot;&nbsp; "
+            f"Credit Rs {float(g['credit']):,.2f} &nbsp;&middot;&nbsp; "
+            f"Debit Rs {float(g['debit']):,.2f} &nbsp;&middot;&nbsp; "
+            f"Balance Rs {float(g['balance']):,.2f}",
             label,
         ))
         data = [header_cells]
@@ -1931,9 +1931,9 @@ def _render_expenses_pdf(request):
 
     story.append(Spacer(1, 10))
     story.append(Paragraph(
-        f"<b>Grand Total</b> &nbsp;·&nbsp; Opening ₹{totals['opening']:,.2f} &nbsp;·&nbsp; "
-        f"Income ₹{totals['credit']:,.2f} &nbsp;·&nbsp; "
-        f"Expense ₹{totals['debit']:,.2f} &nbsp;·&nbsp; Balance ₹{totals['balance']:,.2f}",
+        f"<b>Grand Total</b> &nbsp;&middot;&nbsp; Opening Rs {totals['opening']:,.2f} &nbsp;&middot;&nbsp; "
+        f"Income Rs {totals['credit']:,.2f} &nbsp;&middot;&nbsp; "
+        f"Expense Rs {totals['debit']:,.2f} &nbsp;&middot;&nbsp; Balance Rs {totals['balance']:,.2f}",
         label,
     ))
     if not sites_grouped:
@@ -2120,31 +2120,23 @@ def _card_download_rows(admin_id, site_key, start, end):
               'from_account', 'to_account', 'is_salary')
     )
 
-    entries = []
-    for _t in exp_qs:
-        if resolver.key(_t.location_site) != skey:
-            continue
-        entries.append({
-            'kind':   'expense', 'date': _t.date,
-            'sort_id': int(_t.pk or 0), 'id': _t.pk,
-            'amount': _t.amount or _D('0'),
-            'category': _day_row_cat(getattr(_t, 'expense_category', '') or ''),
-            'remarks': _t.description or '',
-            'from_account': '', 'to_account': '',
-        })
-    for _i in inc_qs:
-        if resolver.key(_i.location_site) != skey:
-            continue
-        entries.append({
-            'kind':   'income', 'date': _i.date,
-            'sort_id': int(_i.pk or 0), 'id': _i.pk,
-            'amount': _i.amount or _D('0'),
-            'category': '',
-            'from_account': _i.from_account or '',
-            'to_account':   _i.to_account or '',
-            'remarks':      _i.description or '',
-        })
-    entries.sort(key=lambda r: (r['date'] or datetime.date.min, r['sort_id']))
+    from finance.services.card_groups import group_card_rows as _grp
+    _exp_items = [{
+        'id':       t.pk,
+        'date':     t.date,
+        'amount':   t.amount or _D('0'),
+        'category': _day_row_cat(getattr(t, 'expense_category', '') or ''),
+        'remarks':  t.description or '',
+    } for t in exp_qs if resolver.key(t.location_site) == skey]
+    _inc_items = [{
+        'id':           i.pk,
+        'date':         i.date,
+        'amount':       i.amount or _D('0'),
+        'from_account': i.from_account or '',
+        'to_account':   i.to_account or '',
+        'remarks':      i.description or '',
+    } for i in inc_qs if resolver.key(i.location_site) == skey]
+    grouped = _grp(_exp_items, _inc_items)
 
     ledger = build_range_site_ledger(admin_id, start, end)
     opening = ledger['opening'].get(skey, _D('0'))
@@ -2159,12 +2151,15 @@ def _card_download_rows(admin_id, site_key, start, end):
         label = disp
 
     return {
-        'site_name':   disp,
-        'site_label':  label or disp,
-        'entries':     entries,
-        'opening':     opening, 'credit': credit,
-        'debit':       debit,   'balance': balance,
-        'start':       start,   'end':     end,
+        'site_name':     disp,
+        'site_label':    label or disp,
+        'rows':          grouped['rows'],
+        'cat_totals':    grouped['cat_totals'],
+        'debit_total':   grouped['debit_total'],
+        'credit_total':  grouped['credit_total'],
+        'opening':       opening, 'credit': credit,
+        'debit':         debit,   'balance': balance,
+        'start':         start,   'end':     end,
     }
 
 
@@ -2200,17 +2195,17 @@ def export_card_pdf(request, site_key):
     label = ParagraphStyle('label', parent=styles['Normal'], fontSize=9)
 
     story = [
-        Paragraph(f'Expense — {_esc(data["site_label"])}', h1),
+        Paragraph(f'Expense &mdash; {_esc(data["site_label"])}', h1),
         Paragraph(
-            f'{data["start"].strftime("%d %b %Y")} → {data["end"].strftime("%d %b %Y")}',
+            f'{data["start"].strftime("%d %b %Y")} &rarr; {data["end"].strftime("%d %b %Y")}',
             small,
         ),
         Spacer(1, 6),
         Paragraph(
-            f"Opening ₹{float(data['opening']):,.2f} &nbsp;·&nbsp; "
-            f"Credit ₹{float(data['credit']):,.2f} &nbsp;·&nbsp; "
-            f"Debit ₹{float(data['debit']):,.2f} &nbsp;·&nbsp; "
-            f"Balance ₹{float(data['balance']):,.2f}",
+            f"Opening Rs {float(data['opening']):,.2f} &nbsp;&middot;&nbsp; "
+            f"Credit Rs {float(data['credit']):,.2f} &nbsp;&middot;&nbsp; "
+            f"Debit Rs {float(data['debit']):,.2f} &nbsp;&middot;&nbsp; "
+            f"Balance Rs {float(data['balance']):,.2f}",
             label,
         ),
         Spacer(1, 6),
@@ -2219,31 +2214,36 @@ def export_card_pdf(request, site_key):
     header = ['Date', 'Credit', 'From', 'To',
               'Food', 'Room', 'Diesel', 'Travel', 'Ticket', 'Misc./Others',
               'Remarks']
-    rows = [header]
     cats = ('food', 'room', 'diesel', 'travel', 'ticket', 'other')
-    if not data['entries']:
+    rows = [header]
+    if not data['rows']:
         rows.append(['No entries'] + [''] * (len(header) - 1))
     else:
-        for e in data['entries']:
-            date_disp = e['date'].strftime('%d %b %Y') if e['date'] else ''
-            if e['kind'] == 'income':
-                row = [date_disp,
-                       f"+₹{float(e['amount']):,.2f}",
-                       e.get('from_account', '') or '',
-                       e.get('to_account', '') or '']
-                row += ['—'] * 6
-                row.append(e.get('remarks', '') or '')
-            else:
-                row = [date_disp, '—', '—', '—']
-                for c in cats:
-                    row.append(f"-₹{float(e['amount']):,.2f}" if c == e['category'] else '—')
-                row.append(e.get('remarks', '') or '')
+        for r in data['rows']:
+            date_disp = r['date'].strftime('%d %b %Y') if r['date'] else ''
+            credit_cell = (f"+Rs {float(r['credit']):,.2f}"
+                           if r['credit'] else '-')
+            row = [date_disp,
+                   credit_cell,
+                   r['from_accounts'] or '-',
+                   r['to_accounts']   or '-']
+            for c in cats:
+                v = r['cats'].get(c) or 0
+                row.append(f"-Rs {float(v):,.2f}" if v else '-')
+            row.append(r['remarks'] or '-')
             rows.append(row)
 
-    rows.append(['Totals',
-                 f"+₹{float(data['credit']):,.2f}", '', '',
-                 '', '', '', '', '', f"-₹{float(data['debit']):,.2f}",
-                 f"Balance ₹{float(data['balance']):,.2f}"])
+    # Totals row: per-category total under its own column. Overall Debit
+    # and Balance are shown on a separate summary line below.
+    totals = ['Totals',
+              (f"+Rs {float(data['credit_total']):,.2f}"
+               if data['credit_total'] else '-'),
+              '', '']
+    for c in cats:
+        v = data['cat_totals'].get(c) or 0
+        totals.append(f"-Rs {float(v):,.2f}" if v else '-')
+    totals.append('')
+    rows.append(totals)
 
     tbl = Table(rows, repeatRows=1)
     tbl.setStyle(TableStyle([
@@ -2257,6 +2257,12 @@ def export_card_pdf(request, site_key):
         ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
     ]))
     story.append(tbl)
+    story.append(Spacer(1, 8))
+    story.append(Paragraph(
+        f"<b>Total Debit:</b> Rs {float(data['debit_total']):,.2f} "
+        f"&nbsp;&nbsp;|&nbsp;&nbsp; <b>Balance:</b> Rs {float(data['balance']):,.2f}",
+        label,
+    ))
     doc.build(story)
 
     fname = 'expense_{site}_{f}_to_{t}.pdf'.format(
@@ -2311,33 +2317,42 @@ def export_card_excel(request, site_key):
 
     r = hdr_row
     cats = ('food', 'room', 'diesel', 'travel', 'ticket', 'other')
-    if not data['entries']:
+    if not data['rows']:
         r += 1
         ws.cell(row=r, column=1, value='No entries').font = Font(italic=True, color='94A3B8')
     else:
-        for e in data['entries']:
+        for row in data['rows']:
             r += 1
-            ws.cell(row=r, column=1, value=(e['date'].strftime('%d %b %Y') if e['date'] else ''))
-            if e['kind'] == 'income':
-                ws.cell(row=r, column=2, value=float(e['amount'])).number_format = '#,##0.00'
-                ws.cell(row=r, column=3, value=e.get('from_account', '') or '')
-                ws.cell(row=r, column=4, value=e.get('to_account', '') or '')
-                for i in range(5, 11):
-                    ws.cell(row=r, column=i, value='')
-            else:
-                cat = e.get('category', '')
-                for i, c in enumerate(cats, start=5):
-                    if c == cat:
-                        ws.cell(row=r, column=i, value=float(e['amount'])).number_format = '#,##0.00'
-            ws.cell(row=r, column=11, value=e.get('remarks', '') or '')
+            ws.cell(row=r, column=1,
+                    value=(row['date'].strftime('%d %b %Y') if row['date'] else ''))
+            if row['credit']:
+                ws.cell(row=r, column=2, value=float(row['credit'])).number_format = '#,##0.00'
+            ws.cell(row=r, column=3, value=row['from_accounts'] or '')
+            ws.cell(row=r, column=4, value=row['to_accounts']   or '')
+            for i, c in enumerate(cats, start=5):
+                v = row['cats'].get(c) or 0
+                if v:
+                    ws.cell(row=r, column=i, value=float(v)).number_format = '#,##0.00'
+            ws.cell(row=r, column=11, value=row['remarks'] or '')
 
+    # Totals row — per-category total under its own column.
     r += 1
     ws.cell(row=r, column=1, value='Totals').font = bold
-    ws.cell(row=r, column=2, value=float(data['credit'])).number_format = '#,##0.00'
-    ws.cell(row=r, column=10, value=float(data['debit'])).number_format = '#,##0.00'
-    ws.cell(row=r, column=11, value=f"Balance {float(data['balance']):,.2f}").font = bold
+    if data['credit_total']:
+        ws.cell(row=r, column=2, value=float(data['credit_total'])).number_format = '#,##0.00'
+    for i, c in enumerate(cats, start=5):
+        v = data['cat_totals'].get(c) or 0
+        if v:
+            ws.cell(row=r, column=i, value=float(v)).number_format = '#,##0.00'
     for i in range(1, 12):
         ws.cell(row=r, column=i).font = bold
+
+    # Summary line: overall Debit and Balance.
+    r += 2
+    ws.cell(row=r, column=1, value='Total Debit').font = bold
+    ws.cell(row=r, column=2, value=float(data['debit_total'])).number_format = '#,##0.00'
+    ws.cell(row=r, column=4, value='Balance').font = bold
+    ws.cell(row=r, column=5, value=float(data['balance'])).number_format = '#,##0.00'
 
     for i, w in enumerate((14, 14, 22, 22, 10, 10, 10, 10, 10, 14, 30), start=1):
         ws.column_dimensions[chr(64 + i)].width = w

@@ -1017,66 +1017,128 @@
                                 </thead>
                                 <tbody class="site-detail-tbody">
                                     {% comment %}
-                                       ONE ROW PER ENTRY — 17 entries render as 17 rows.
-                                       Entries are sorted oldest first (date, then id).
-                                       Each row is either a single Income entry (credit + from
-                                       + to populated, category cells em-dashed) or a single
-                                       Expense entry (category column = its own; other category
-                                       cells em-dashed). Inline Edit/Del on an Expense row
-                                       targets that single pk via save_expense_day; Income rows
-                                       link out to the Income module.
+                                       ONE ROW PER DATE (ascending).
+                                       - Expense: each category cell holds that date's category sum;
+                                         Credit / From / To show that date's income (distinct values
+                                         joined by ", ").
+                                       - Multi-entry date: a small "+" expand button opens sub-rows,
+                                         one per record, each with its own Edit / Del. Del never
+                                         wipes a whole date.
+                                       - A single-entry date row behaves exactly as before.
+                                       Grouping comes from finance.services.card_groups so the
+                                       screen and the per-card PDF/Excel always match.
                                     {% endcomment %}
                                     {% for r in group.entry_rows %}
-                                    {% if r.kind == 'income' %}
-                                    <tr class="account-detail-row site-month-row site-day-row site-income-row"
+                                    <tr class="account-detail-row site-month-row site-day-row site-date-row{% if r.entry_count > 1 %} site-multi-row{% endif %}"
                                         data-month="{{ r.date|date:'Y-m' }}"
                                         data-date="{{ r.date|date:'Y-m-d' }}"
-                                        data-income-id="{{ r.id }}">
-                                        <td class="cell-date">{{ r.date|date:"d M, Y" }}</td>
-                                        <td class="credit income-cell">+₹{{ r.amount|floatformat:2 }}</td>
-                                        <td class="income-cell">{{ r.from_account|default:"—" }}</td>
-                                        <td class="income-cell">{{ r.to_account|default:"—" }}</td>
-                                        <td class="cat-cell income-cell">—</td>
-                                        <td class="cat-cell income-cell">—</td>
-                                        <td class="cat-cell income-cell">—</td>
-                                        <td class="cat-cell income-cell">—</td>
-                                        <td class="cat-cell income-cell">—</td>
-                                        <td class="cat-cell income-cell">—</td>
+                                        data-entry-count="{{ r.entry_count }}"
+                                        {% if r.entry_count == 1 and r.expense_items %}{% with only=r.expense_items.0 %}data-pks="{{ only.id }}" data-expense-id="{{ only.id }}" data-expense-cat="{{ only.category }}" data-remarks="{{ only.remarks }}"{% endwith %}{% endif %}>
+                                        <td class="cell-date">
+                                            {% if r.entry_count > 1 %}
+                                            <button type="button" class="site-date-expand"
+                                                    aria-expanded="false"
+                                                    title="Show individual entries"
+                                                    style="border:none;background:#0f172a;color:#fff;font-weight:900;font-size:10px;border-radius:4px;width:16px;height:16px;line-height:1;cursor:pointer;margin-right:6px;">+</button>
+                                            {% endif %}
+                                            {{ r.date|date:"d M, Y" }}
+                                        </td>
+                                        <td class="credit income-cell">{% if r.credit %}+₹{{ r.credit|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="income-cell">{{ r.from_accounts|default:"—" }}</td>
+                                        <td class="income-cell">{{ r.to_accounts|default:"—" }}</td>
+                                        {% for c in r.cat_list %}
+                                        <td class="cat-cell" data-cat="{{ c.key }}"
+                                            data-amount="{% if c.count %}{{ c.amount|stringformat:'s' }}{% endif %}"
+                                            data-count="{{ c.count }}">{% if c.count %}-₹{{ c.amount|floatformat:2 }}{% if c.count > 1 %} <span class="cat-multi" title="{{ c.count }} entries">×{{ c.count }}</span>{% endif %}{% else %}—{% endif %}</td>
+                                        {% endfor %}
+                                        <td class="cell-remarks">{{ r.remarks|default:"—" }}</td>
+                                        <td style="text-align:center;white-space:nowrap;">
+                                            {% if r.entry_count == 1 and r.expense_items %}
+                                            {% with only=r.expense_items.0 %}
+                                            <button type="button" class="btn-action-mini edit row-edit-btn"
+                                                    data-expense-id="{{ only.id }}"
+                                                    data-expense-cat="{{ only.category }}">Edit</button>
+                                            <button type="button" class="btn-action-mini delete row-day-delete-btn"
+                                                    data-expense-id="{{ only.id }}">Del</button>
+                                            {% endwith %}
+                                            {% elif r.entry_count == 1 and r.income_items %}
+                                            {% with only=r.income_items.0 %}
+                                            <a href="{% url 'income:list' %}?edit_income={{ only.id }}"
+                                               class="btn-action-mini edit"
+                                               style="text-decoration:none;font-size:10px;">Edit in Income</a>
+                                            {% endwith %}
+                                            {% else %}
+                                            <span style="font-size:10px;color:#94a3b8;font-weight:700;">{{ r.entry_count }} entries</span>
+                                            {% endif %}
+                                        </td>
+                                    </tr>
+                                    {% if r.entry_count > 1 %}
+                                    {% for e in r.expense_items %}
+                                    <tr class="site-date-sub-row site-expense-sub-row"
+                                        data-parent-date="{{ r.date|date:'Y-m-d' }}" hidden
+                                        style="background:#f8fafc;">
+                                        <td class="cell-date" style="padding-left:28px;color:#64748b;font-style:italic;">↳ expense</td>
+                                        <td class="credit income-cell">—</td>
+                                        <td class="income-cell">—</td>
+                                        <td class="income-cell">—</td>
+                                        <td class="cat-cell" data-cat="food"   data-amount="{% if e.category == 'food'   %}{{ e.amount|stringformat:'s' }}{% endif %}" data-count="{% if e.category == 'food'   %}1{% else %}0{% endif %}">{% if e.category == 'food'   %}-₹{{ e.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="room"   data-amount="{% if e.category == 'room'   %}{{ e.amount|stringformat:'s' }}{% endif %}" data-count="{% if e.category == 'room'   %}1{% else %}0{% endif %}">{% if e.category == 'room'   %}-₹{{ e.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="diesel" data-amount="{% if e.category == 'diesel' %}{{ e.amount|stringformat:'s' }}{% endif %}" data-count="{% if e.category == 'diesel' %}1{% else %}0{% endif %}">{% if e.category == 'diesel' %}-₹{{ e.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="travel" data-amount="{% if e.category == 'travel' %}{{ e.amount|stringformat:'s' }}{% endif %}" data-count="{% if e.category == 'travel' %}1{% else %}0{% endif %}">{% if e.category == 'travel' %}-₹{{ e.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="ticket" data-amount="{% if e.category == 'ticket' %}{{ e.amount|stringformat:'s' }}{% endif %}" data-count="{% if e.category == 'ticket' %}1{% else %}0{% endif %}">{% if e.category == 'ticket' %}-₹{{ e.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cat-cell" data-cat="other"  data-amount="{% if e.category == 'other'  %}{{ e.amount|stringformat:'s' }}{% endif %}" data-count="{% if e.category == 'other'  %}1{% else %}0{% endif %}">{% if e.category == 'other'  %}-₹{{ e.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td class="cell-remarks">{{ e.remarks|default:"—" }}</td>
+                                        <td style="text-align:center;white-space:nowrap;">
+                                            <button type="button" class="btn-action-mini edit row-edit-btn"
+                                                    data-expense-id="{{ e.id }}"
+                                                    data-expense-cat="{{ e.category }}"
+                                                    data-expense-amount="{{ e.amount|stringformat:'s' }}"
+                                                    data-expense-remarks="{{ e.remarks }}">Edit</button>
+                                            <button type="button" class="btn-action-mini delete row-day-delete-btn"
+                                                    data-expense-id="{{ e.id }}">Del</button>
+                                        </td>
+                                    </tr>
+                                    {% endfor %}
+                                    {% for inc in r.income_items %}
+                                    <tr class="site-date-sub-row site-income-sub-row"
+                                        data-parent-date="{{ r.date|date:'Y-m-d' }}" hidden
+                                        style="background:#f8fafc;">
+                                        <td class="cell-date" style="padding-left:28px;color:#64748b;font-style:italic;">↳ income</td>
+                                        <td class="credit income-cell">+₹{{ inc.amount|floatformat:2 }}</td>
+                                        <td class="income-cell">{{ inc.from_account|default:"—" }}</td>
+                                        <td class="income-cell">{{ inc.to_account|default:"—" }}</td>
+                                        <td class="cat-cell">—</td>
+                                        <td class="cat-cell">—</td>
+                                        <td class="cat-cell">—</td>
+                                        <td class="cat-cell">—</td>
+                                        <td class="cat-cell">—</td>
+                                        <td class="cat-cell">—</td>
                                         <td class="cell-remarks">—</td>
                                         <td style="text-align:center;white-space:nowrap;">
-                                            <a href="{% url 'income:list' %}?edit_income={{ r.id }}"
+                                            <a href="{% url 'income:list' %}?edit_income={{ inc.id }}"
                                                class="btn-action-mini edit"
                                                style="text-decoration:none;font-size:10px;">Edit in Income</a>
                                         </td>
                                     </tr>
-                                    {% else %}
-                                    <tr class="account-detail-row site-month-row site-day-row site-expense-row"
-                                        data-month="{{ r.date|date:'Y-m' }}"
-                                        data-date="{{ r.date|date:'Y-m-d' }}"
-                                        data-pks="{{ r.id }}"
-                                        data-expense-id="{{ r.id }}"
-                                        data-expense-cat="{{ r.category }}"
-                                        data-remarks="{{ r.remarks }}">
-                                        <td class="cell-date">{{ r.date|date:"d M, Y" }}</td>
-                                        <td class="credit income-cell">—</td>
-                                        <td class="income-cell">—</td>
-                                        <td class="income-cell">—</td>
-                                        <td class="cat-cell" data-cat="food"    data-amount="{% if r.category == 'food'    %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'food'    %}1{% else %}0{% endif %}">{% if r.category == 'food'    %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td class="cat-cell" data-cat="room"    data-amount="{% if r.category == 'room'    %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'room'    %}1{% else %}0{% endif %}">{% if r.category == 'room'    %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td class="cat-cell" data-cat="diesel"  data-amount="{% if r.category == 'diesel'  %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'diesel'  %}1{% else %}0{% endif %}">{% if r.category == 'diesel'  %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td class="cat-cell" data-cat="travel"  data-amount="{% if r.category == 'travel'  %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'travel'  %}1{% else %}0{% endif %}">{% if r.category == 'travel'  %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td class="cat-cell" data-cat="ticket"  data-amount="{% if r.category == 'ticket'  %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'ticket'  %}1{% else %}0{% endif %}">{% if r.category == 'ticket'  %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td class="cat-cell" data-cat="other"   data-amount="{% if r.category == 'other'   %}{{ r.amount|stringformat:'s' }}{% endif %}" data-count="{% if r.category == 'other'   %}1{% else %}0{% endif %}">{% if r.category == 'other'   %}-₹{{ r.amount|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td class="cell-remarks">{{ r.remarks|default:"—" }}</td>
-                                        <td style="text-align:center;white-space:nowrap;">
-                                            <button type="button" class="btn-action-mini edit row-edit-btn">Edit</button>
-                                            <button type="button" class="btn-action-mini delete row-day-delete-btn">Del</button>
-                                        </td>
-                                    </tr>
+                                    {% endfor %}
                                     {% endif %}
                                     {% empty %}
                                     <tr class="empty-row"><td colspan="12" style="text-align:center;color:#94a3b8;padding:20px;">No entries yet for this site.</td></tr>
                                     {% endfor %}
+                                    {# Totals row — per-category total under its own column. #}
+                                    {% if group.entry_rows %}
+                                    <tr class="site-totals-row" style="background:#f1f5f9;font-weight:900;">
+                                        <td class="cell-date">Totals</td>
+                                        <td class="credit">{% if group.entry_credit %}+₹{{ group.entry_credit|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        <td>—</td>
+                                        <td>—</td>
+                                        {% for c in group.cat_total_list %}
+                                        <td class="cat-cell cat-total" data-cat="{{ c.key }}">{% if c.amount %}-₹{{ c.amount|floatformat:2 }}{% else %}—{% endif %}</td>
+                                        {% endfor %}
+                                        <td>—</td>
+                                        <td>—</td>
+                                    </tr>
+                                    {% endif %}
                                     <tr class="cycle-empty-row" hidden><td colspan="12" style="text-align:center;color:#94a3b8;padding:20px;">No entries in this cycle.</td></tr>
                                     <!-- Inline new-row template — clicking + Add opens an editable empty row. -->
                                     <tr class="account-detail-row site-new-row site-day-row" hidden
@@ -1099,6 +1161,13 @@
                                     </tr>
                                 </tbody>
                             </table>
+                        </div>
+                        {# Summary line — overall Debit and Balance, mirrored
+                           from the shared card_groups helper. #}
+                        <div class="site-detail-summary"
+                             style="display:flex;justify-content:flex-end;gap:16px;padding:8px 14px;font-size:12px;font-weight:800;color:#0f172a;background:#f8fafc;border-top:1px solid #e2e8f0;">
+                            <span>Total Debit: <span style="color:#dc2626;">-₹{{ group.entry_debit|floatformat:2 }}</span></span>
+                            <span>Balance: <span style="{% if group.balance >= 0 %}color:#059669;{% else %}color:#dc2626;{% endif %}">{% if group.balance < 0 %}-₹{{ group.balance|floatformat:2|slice:'1:' }}{% else %}+₹{{ group.balance|floatformat:2 }}{% endif %}</span></span>
                         </div>
                         <div class="site-detail-actions">
                             <span class="site-expense-count" data-total="{{ group.count }}" style="font-size:11px;color:#64748b;font-weight:700;">
@@ -2655,6 +2724,28 @@
       reopenSavedCard();
       initCardDownloadMenus();
     }
+
+    // Per-date expand toggle — multi-entry dates reveal their individual
+    // records so each row's Edit / Del stays per-record. Scoped per card.
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('.site-date-expand');
+        if (!btn) return;
+        e.preventDefault();
+        var tr = btn.closest('tr.site-date-row');
+        if (!tr) return;
+        var date = tr.dataset.date;
+        var panel = tr.closest('.site-detail-panel');
+        if (!panel || !date) return;
+        var open = btn.getAttribute('aria-expanded') === 'true';
+        btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+        btn.textContent = open ? '+' : '−';
+        panel.querySelectorAll('.site-date-sub-row').forEach(function (sub) {
+            if (sub.dataset.parentDate === date) {
+                if (open) sub.setAttribute('hidden', '');
+                else sub.removeAttribute('hidden');
+            }
+        });
+    });
 
     // Per-card Download dropdown (PDF / Excel). Click opens; outside click
     // closes. Each card carries two prebuilt URLs (filters already baked
