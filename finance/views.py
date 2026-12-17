@@ -924,6 +924,24 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
     search    = (request.GET.get('search') or '').strip()
     from_date = _parse_iso_date(request.GET.get('from_date'))
     to_date   = _parse_iso_date(request.GET.get('to_date'))
+    raw_cycle = (request.GET.get('cycle') or '').strip()
+
+    # Cycle / Month pickers are optional shortcuts: they fill From/To only
+    # when the user has not typed those directly. They never override a
+    # manually entered date range.
+    if not (from_date or to_date):
+        if raw_cycle and '_' in raw_cycle:
+            try:
+                _s, _e = raw_cycle.split('_', 1)
+                from_date = datetime.date.fromisoformat(_s)
+                to_date = datetime.date.fromisoformat(_e)
+            except (ValueError, TypeError):
+                pass
+        elif month:
+            _first = _parse_iso_date(f'{month}-01')
+            if _first:
+                _c = get_cycle_ending_in_month(_first)
+                from_date, to_date = _c['start'], _c['end']
 
     # from/to takes precedence over month.
     if from_date or to_date:
@@ -943,6 +961,13 @@ def _apply_expense_filters(request, admin_id, all_cycles=False):
     ))
 
     exact_date = _parse_iso_date(request.GET.get('date'))
+
+    # Default date window = current month (1st of month → today IST) when no
+    # date params were supplied at all. The user can then pick any past range.
+    if not (exact_date or from_date or to_date):
+        _today = today_ist()
+        from_date = _today.replace(day=1)
+        to_date = _today
 
     # Cycle scope — the fresh default and the value the top-of-page
     # dropdown drives. Precedence order for the date window:
@@ -1074,15 +1099,21 @@ def transaction_list(request):
     non_salary_qs = exclude_salary_rows(qs)
     total_non_salary_expense = non_salary_qs.aggregate(t=Sum('amount'))['t'] or 0
 
-    # Selected-cycle salary and the site figures come from the ONE shared
-    # ledger (finance.services.site_cards), the same one /income/ and the
-    # Dashboard read. The [AUTO-SAL:*] Transaction rows are incomplete for
-    # pre-cutover attendance and must not be used for totals.
-    from finance.services.site_cards import build_site_ledger
-    # Expense Manager hides salary (2026-12): the shared ledger is read
-    # without salary incomes so site-card Credit/Balance totals exclude them.
-    ledger = build_site_ledger(admin_id, cycle_start, cycle_end, include_salary_income=False)
-    total_salary_expense = float(ledger['totals']['salary'])
+    # Site cards + tiles follow the main From/To range (defaulted to the
+    # current month). Opening = all history before `from_date`, so switching
+    # the range updates the whole card set consistently.
+    from finance.services.site_cards import (
+        build_range_site_ledger, worked_sites_for_range,
+    )
+    _range_start = _parse_iso_date(filters.get('from_date')) or cycle_start
+    _range_end = _parse_iso_date(filters.get('to_date')) or cycle_end
+    _exact_iso = filters.get('date')
+    if _exact_iso:
+        _ex = _parse_iso_date(_exact_iso)
+        if _ex:
+            _range_start = _range_end = _ex
+    ledger = build_range_site_ledger(admin_id, _range_start, _range_end)
+    total_salary_expense = 0.0
 
     # Total Expenses = non-salary Transactions + true cycle salary accrual,
     # shown with both parts labelled. The salary part is informational: no
@@ -1141,17 +1172,15 @@ def transaction_list(request):
     #     Transaction distincts (the helper always includes those).
     #   * Explicit site filter → just that one site.
     #   * Any other filter → full union across Projects/Attendance/Transaction.
-    from finance.services.site_cards import get_expense_card_seed, has_unassigned_transactions
+    from finance.services.site_cards import has_unassigned_transactions
     selected_sites = [s for s in filters.get('sites') or [] if s != 'UNASSIGNED']
-    seed_site_names = get_expense_card_seed(
-        admin_id,
-        selected_sites=selected_sites,
-        restrict_today=today_default_active,
-        today=timezone.localdate() if today_default_active else None,
-        cycle_start=cycle_start,
-        cycle_end=cycle_end,
-        include_salary_sites=True,
-    )
+    # Only sites really WORKED (attendance present/half_day) in the range show.
+    _worked = worked_sites_for_range(admin_id, _range_start, _range_end)
+    if selected_sites:
+        _wanted = {s.lower() for s in selected_sites}
+        seed_site_names = [n for n in _worked if n.lower() in _wanted]
+    else:
+        seed_site_names = _worked
 
     # Group the filtered transactions by Account (legacy) and Site (new
     # site-based card view). Card rows cover every cycle (unless a date
@@ -1188,14 +1217,19 @@ def transaction_list(request):
     # only supplies each card's row lists.
     from finance.services.site_cards import build_site_cards, site_key as _sk
     _site_filter = filters.get('sites') or []
+    # Worked-sites-only rule: regardless of other finance activity, only
+    # sites with real attendance in the range render as cards.
+    _worked_keys = {_sk(n) for n in seed_site_names if n}
+    if _site_filter:
+        _picked = {('' if s == 'UNASSIGNED' else _sk(s)) for s in _site_filter}
+        _restrict = _worked_keys & _picked if _worked_keys else _picked
+    else:
+        _restrict = _worked_keys
     sites_grouped = build_site_cards(
-        admin_id, cycle_start, cycle_end,
+        admin_id, _range_start, _range_end,
         seed_names=seed_site_names,
         row_groups=sites_grouped,
-        restrict_keys=(
-            {('' if s == 'UNASSIGNED' else _sk(s)) for s in _site_filter}
-            if _site_filter else None
-        ),
+        restrict_keys=_restrict,
         ledger=ledger,
     )
     has_unassigned = has_unassigned_transactions(admin_id, txn_type='expense')
@@ -1240,13 +1274,9 @@ def transaction_list(request):
     if has_unassigned:
         site_ms_options.append({'value': 'UNASSIGNED', 'display': '— Unassigned —'})
 
-    # Salary panel data — grouped per site, one totals row + drill-down of
-    # per-date entries. Scoped to the active cycle so the panel matches
-    # the top summary card.
-    from finance.services.salary_panel import build_salary_panel
-    salary_panel = build_salary_panel(
-        cycle_start, ledger['salary_by_site'], sites_grouped,
-    )
+    # Salary panel — kept callable but empty in range mode (salary is
+    # reference-only and lives on Attendance Register > Salary now).
+    salary_panel = []
 
     # Available cycles for the top filter dropdown AND every per-card
     # cycle picker (they share the same list).
@@ -1254,18 +1284,25 @@ def transaction_list(request):
     active_cycle_key = f"{cycle_start.isoformat()}_{cycle_end.isoformat()}"
     current_cycle_month_key = get_salary_cycle(today_ist())['month_key']
 
+    # Human label for the active From/To range — shown in the "THIS CYCLE"
+    # tile and the info banner instead of a fixed salary-cycle label.
+    _range_label = _cycle_label(_range_start, _range_end)
+
     return render(request, 'finance/list.html', {
         'transactions':        transactions_list,
         'transactions_json':   transactions_json,
         'accounts_grouped':    accounts_grouped,
         'sites_grouped':       sites_grouped,
         'total_expense':       total_expense,
-        # Cycle-scoped totals (top "This Cycle" card).
+        # Range-scoped totals (top "This Cycle" tile reads these now).
         'total_salary_expense':     total_salary_expense,
         'total_non_salary_expense': total_non_salary_expense,
-        'cycle_start':          cycle_start,
-        'cycle_end':            cycle_end,
-        'cycle_label':          cycle_label,
+        'cycle_start':          _range_start,
+        'cycle_end':            _range_end,
+        'cycle_label':          _range_label,
+        'range_start':          _range_start,
+        'range_end':            _range_end,
+        'range_label':          _range_label,
         'active_cycle_key':     active_cycle_key,
         'available_cycles':     available_cycles,
         'salary_panel':         salary_panel,
@@ -1433,6 +1470,14 @@ def delete_expenses_by_sites(request):
             site_q |= Q(location_site__iexact=collapsed)
 
     base_qs = Transaction.objects.filter(admin_id=admin_id, type='expense').filter(site_q)
+    # Scope to the From/To window that's on screen (if sent) so bulk delete
+    # never acts beyond what the user is looking at. Blank values → no clamp.
+    _bd_from = _parse_iso_date(request.POST.get('from_date'))
+    _bd_to = _parse_iso_date(request.POST.get('to_date'))
+    if _bd_from:
+        base_qs = base_qs.filter(date__gte=_bd_from)
+    if _bd_to:
+        base_qs = base_qs.filter(date__lte=_bd_to)
 
     from finance.models import ModuleHiddenSite
 
@@ -1656,24 +1701,17 @@ def _export_data(request):
         g['rows'].append(t)
         g['debit'] += t.amount or _D('0')
 
-    if cycle_scope and plain:
-        # Expense download hides salary income (2026-12 — moved to Attendance).
-        ledger = build_site_ledger(
-            admin_id, cycle_start, cycle_end, include_salary_income=False)
-        for field in ('opening', 'credit'):
-            for key, amount in ledger[field].items():
-                if amount and (wanted is None or key in wanted):
-                    _group(ledger['display'].get(key) or key)[field] = amount
-    else:
-        from finance.services.salary_ledger import exclude_salary_incomes
-        income_qs = exclude_salary_incomes(Income.objects.filter(admin_id=admin_id))
-        if start:
-            income_qs = income_qs.filter(date__gte=start)
-        if end:
-            income_qs = income_qs.filter(date__lte=end)
-        for i in income_qs.only('amount', 'location_site', 'date'):
-            if wanted is None or _resolver.key(i.location_site) in wanted:
-                _group(i.location_site)['credit'] += i.amount or _D('0')
+    # Range-based ledger — opening (history before From) and credit (in range).
+    # Replaces the cycle-only / credit-only legacy branches so downloads match
+    # what the site cards render for any From/To the user picked.
+    from finance.services.site_cards import build_range_site_ledger
+    _rs = start or cycle_start
+    _re = end or cycle_end
+    rledger = build_range_site_ledger(admin_id, _rs, _re)
+    for field in ('opening', 'credit'):
+        for key, amount in rledger[field].items():
+            if amount and (wanted is None or key in wanted):
+                _group(rledger['display'].get(key) or key)[field] = amount
 
     for g in sites.values():
         g['rows'].sort(key=lambda x: x.date or datetime.date.min)

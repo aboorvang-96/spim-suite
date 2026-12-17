@@ -359,9 +359,9 @@
         <div class="summary-card-v5">
             <div class="card-header">
                 <svg class="text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                <span>This Cycle</span>
+                <span>Selected Range</span>
             </div>
-            <div style="font-size:11px;font-weight:800;color:#64748b;letter-spacing:0.03em;margin-bottom:6px;">{{ cycle_label }}</div>
+            <div style="font-size:11px;font-weight:800;color:#64748b;letter-spacing:0.03em;margin-bottom:6px;">{{ range_label|default:cycle_label }}</div>
             <p class="card-value" style="color:#ef4444;">₹{{ total_non_salary_expense|floatformat:2 }}</p>
         </div>
 
@@ -814,8 +814,12 @@
          right-aligned and forced inline so the card title + dropdown stay
          on one line. Beats any global form-input width:100% rule via the
          attribute selector + !important. */
+      /* Per-card cycle dropdown REMOVED — every card now follows the main
+         From/To filter only. Hidden instead of ripped from the markup so
+         legacy JS that queries it continues to no-op cleanly. */
       .card-month-picker,
       select.card-month-picker {
+        display: none !important;
         width: auto !important;
         max-width: 130px !important;
         min-width: 0 !important;
@@ -846,14 +850,12 @@
          Inline style with `important` is set there so it beats the base
          `.expense-card-v5 { border: 1px solid ... !important }` shorthand. */
     </style>
-    {% if today_default_active %}
     <div style="background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;padding:10px 14px;border-radius:10px;font-size:12px;font-weight:600;display:flex;align-items:center;gap:8px;">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
         <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
       </svg>
-      Showing expenses for cycle {{ cycle_label }}. Use the cycle dropdown to change.
+      Showing expenses from {{ range_start|date:"d M Y" }} to {{ range_end|date:"d M Y" }}. Change From / To to pick another window.
     </div>
-    {% endif %}
     <!-- Salary-panel container. When #toggleSalaryPanel is active, this
          gets class `.salary-panel-open` which flips CSS below to a 60/40
          two-column layout. Salary panel data is server-rendered so the
@@ -3165,6 +3167,13 @@
       try {
         var body = new URLSearchParams();
         Array.from(selectedSites).forEach(function (s) { body.append('sites', s); });
+        // Scope the delete to the on-screen From/To range (defaults to the
+        // current month). Never widens past what the user is looking at.
+        var _u = new URL(location.href);
+        var _f = _u.searchParams.get('from_date') || '{{ range_start|date:"Y-m-d" }}';
+        var _t = _u.searchParams.get('to_date')   || '{{ range_end|date:"Y-m-d" }}';
+        if (_f) body.append('from_date', _f);
+        if (_t) body.append('to_date', _t);
         console.log('[bulk-delete expense] POST body:', body.toString());
         var res = await fetch("{% url 'expenses:delete_expenses_by_sites' %}", {
           method: 'POST',

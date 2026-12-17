@@ -165,18 +165,37 @@ def income_list(request):
     # OR-within-field. from_date / to_date range takes precedence over
     # month (mutually exclusive) and over date_from/date_to (legacy names
     # kept for back-compat).
-    from finance.views import _clean_multi, _parse_iso_date
+    from finance.views import _clean_multi, _parse_iso_date, _cycle_label
+    from accounts.date_utils import today_ist as _today_ist_fn
+    from accounts.cycle_utils import get_cycle_ending_in_month
+    import datetime as _dt
     cat_ids        = _clean_multi(request, 'category')
     accounts       = _clean_multi(request, 'account')
     income_sources = _clean_multi(request, 'income_source')
     sites          = _clean_multi(request, 'site')
 
     month      = (request.GET.get('month') or '').strip()
+    raw_cycle  = (request.GET.get('cycle') or '').strip()
     search     = (request.GET.get('search') or '').strip()
     amount_min = (request.GET.get('amount_min') or '').strip()
     amount_max = (request.GET.get('amount_max') or '').strip()
     from_date  = _parse_iso_date(request.GET.get('from_date') or request.GET.get('date_from'))
     to_date    = _parse_iso_date(request.GET.get('to_date')   or request.GET.get('date_to'))
+
+    # Cycle / Month shortcuts fill From/To only when the user has not typed them.
+    if not (from_date or to_date):
+        if raw_cycle and '_' in raw_cycle:
+            try:
+                _s, _e = raw_cycle.split('_', 1)
+                from_date = _dt.date.fromisoformat(_s)
+                to_date = _dt.date.fromisoformat(_e)
+            except (ValueError, TypeError):
+                pass
+        elif month:
+            _first = _parse_iso_date(f'{month}-01')
+            if _first:
+                _c = get_cycle_ending_in_month(_first)
+                from_date, to_date = _c['start'], _c['end']
 
     if from_date or to_date:
         month = ''
@@ -186,6 +205,12 @@ def income_list(request):
         date_range_error = 'To date is before From date — date range ignored.'
         from_date = None
         to_date = None
+
+    # Default range = current month (1st → today IST) when nothing is set.
+    if not (from_date or to_date):
+        _today_iso = _today_ist_fn()
+        from_date = _today_iso.replace(day=1)
+        to_date = _today_iso
 
     if cat_ids:
         incomes = incomes.filter(category_id__in=cat_ids)
@@ -281,31 +306,31 @@ def income_list(request):
     # Seed identical to /expenses/: single-source helper get_expense_card_seed.
     # Same admin, same cycle bounds → identical card set (names + order).
     # Any divergence between the two pages is a bug in the shared helper.
-    from finance.services.site_cards import get_expense_card_seed, site_key as _site_key
+    from finance.services.site_cards import (
+        site_key as _site_key, worked_sites_for_range, build_range_site_ledger,
+    )
     from accounts.cycle_utils import get_salary_cycle
     from accounts.date_utils import today_ist
-    from django.utils import timezone as _tz_seed
     _cycle = get_salary_cycle(today_ist())
-    seed_site_names = get_expense_card_seed(
-        admin_id,
-        selected_sites=[s for s in sites if s != 'UNASSIGNED'],
-        restrict_today=False,
-        today=_tz_seed.localdate(),
-        cycle_start=_cycle['start'],
-        cycle_end=_cycle['end'],
-        include_salary_sites=True,
-    )
+    # Worked-sites-only rule: only sites with real attendance (present /
+    # half_day) in the From/To range render as cards.
+    _worked = worked_sites_for_range(admin_id, from_date, to_date)
+    _selected_sites = [s for s in sites if s != 'UNASSIGNED']
+    if _selected_sites:
+        _wanted = {s.lower() for s in _selected_sites}
+        seed_site_names = [n for n in _worked if n.lower() in _wanted]
+    else:
+        seed_site_names = _worked
 
     accounts_grouped = _group_incomes_by_account(incomes_list)
-    # Same card set + same Credit/Debit rule + same 26→25 cycle as
-    # /expenses/ (finance.services.site_cards.build_site_cards). Blank-site
-    # rows land in the shared "(No Site)" card.
-    _restrict = (
-        {('' if s == 'UNASSIGNED' else _site_key(s)) for s in sites} if sites else None
-    )
-    from finance.services.site_cards import build_site_ledger
-    # Income Manager hides salary (2026-12): read the non-salary ledger.
-    ledger = build_site_ledger(admin_id, _cycle['start'], _cycle['end'], include_salary_income=False)
+    # Range-based ledger (Opening = all history before From, Credit/Debit = in range).
+    ledger = build_range_site_ledger(admin_id, from_date, to_date)
+    _worked_keys = {_site_key(n) for n in seed_site_names if n}
+    if sites:
+        _picked = {('' if s == 'UNASSIGNED' else _site_key(s)) for s in sites}
+        _restrict = _worked_keys & _picked if _worked_keys else _picked
+    else:
+        _restrict = _worked_keys
     # ?edit_income=<pk> (the Expense Manager's "Edit in Income" link): make
     # sure that row's site card is on the page even if it has no money now.
     _edit_pk = (request.GET.get('edit_income') or '').strip()
@@ -316,7 +341,7 @@ def income_list(request):
     }
     sites_grouped = _group_incomes_by_site(
         incomes_list, request.user, seed_names=seed_site_names,
-        cycle_start=_cycle['start'], cycle_end=_cycle['end'],
+        cycle_start=from_date, cycle_end=to_date,
         restrict_keys=_restrict, ledger=ledger, extra_keys=_extra_keys,
     )
 
@@ -337,11 +362,7 @@ def income_list(request):
         for field in ('credit', 'debit', 'opening')
     )
     _cycle_net = _cycle_opening + _cycle_credits - _cycle_debits
-    _cycle_range_label = '{} - {} {}'.format(
-        salary_cycle['start'].strftime('%d %b'),
-        salary_cycle['end'].strftime('%d %b'),
-        salary_cycle['end'].strftime('%Y'),
-    )
+    _cycle_range_label = _cycle_label(from_date, to_date)
 
     from django.utils import timezone as _tz
     return render(request, 'income/list.html', {
@@ -378,6 +399,7 @@ def income_list(request):
             'income_source': income_sources[0] if income_sources else '',
             'date_from':     from_date.isoformat() if from_date else '',
             'date_to':       to_date.isoformat() if to_date else '',
+            'range_label':   _cycle_label(from_date, to_date),
         },
         'is_admin':            is_admin,
         'location_sites_json': _location_sites_json(request.user),
@@ -1260,6 +1282,14 @@ def delete_incomes_by_sites(request):
     base_qs = exclude_salary_incomes(
         Income.objects.filter(admin_id=admin_id)
     ).filter(site_q)
+    # Scope to the on-screen From/To range so bulk delete never widens.
+    from finance.views import _parse_iso_date as _pid
+    _bd_from = _pid(request.POST.get('from_date'))
+    _bd_to = _pid(request.POST.get('to_date'))
+    if _bd_from:
+        base_qs = base_qs.filter(date__gte=_bd_from)
+    if _bd_to:
+        base_qs = base_qs.filter(date__lte=_bd_to)
 
     from finance.models import ModuleHiddenSite
 

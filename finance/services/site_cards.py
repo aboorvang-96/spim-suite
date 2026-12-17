@@ -543,6 +543,216 @@ def build_site_cards(admin_id, cycle_start, cycle_end, seed_names=None,
     return cards
 
 
+def worked_sites_for_range(admin_id, start, end):
+    """Site names that were REALLY WORKED in [start, end] for this admin.
+
+    "Worked" = at least one AttendanceRecord row in the date range with a
+    working status (present or half_day). Site is resolved the same way
+    attendance expense attribution does:
+        1. site_ref.name           (admin-picked Client/Site)
+        2. machine.site.name       (parent site of the machine)
+        3. working_site / site     (CharField free-text)
+    Resulting names are deduped case-insensitively; Projects.Site canonical
+    casing wins when available. Returns a flat list[str] (sorted A→Z).
+
+    Carried-forward balance, an active Projects.Site, legacy Transaction
+    or Income rows, and old auto-salary rows do NOT qualify a site on
+    their own — this helper looks only at attendance.
+    """
+    if not admin_id or not start or not end:
+        return []
+    names = {}
+
+    def _add(n):
+        if not n:
+            return
+        s = n.strip()
+        if not s:
+            return
+        k = s.lower()
+        if k not in names:
+            names[k] = s
+
+    try:
+        from attendance.models import AttendanceRecord
+        qs = AttendanceRecord.objects.filter(
+            admin_id=admin_id,
+            date__gte=start,
+            date__lte=end,
+            status__in=('present', 'half_day'),
+        )
+        # 1) site_ref FK
+        for n in (
+            qs.filter(site_ref__isnull=False)
+              .values_list('site_ref__name', flat=True).distinct()
+        ):
+            _add(n)
+        # 2) machine.site FK — a machine's rows roll up to its parent site
+        for n in (
+            qs.filter(machine__isnull=False, machine__site__isnull=False)
+              .values_list('machine__site__name', flat=True).distinct()
+        ):
+            _add(n)
+        # 3) working_site / site CharField text (fallbacks only when 1+2 blank)
+        for n in (
+            qs.exclude(working_site__isnull=True).exclude(working_site='')
+              .values_list('working_site', flat=True).distinct()
+        ):
+            _add(n)
+        for n in (
+            qs.exclude(site__isnull=True).exclude(site='')
+              .values_list('site', flat=True).distinct()
+        ):
+            _add(n)
+    except Exception:
+        return []
+
+    # Fold display names to canonical Projects.Site casing when available.
+    try:
+        from projects.models import Site as ProjSite
+        canon = {
+            n.strip().lower(): n.strip()
+            for n in ProjSite.objects.filter(admin_id=admin_id)
+                .values_list('name', flat=True)
+            if n
+        }
+        for k in list(names):
+            if k in canon:
+                names[k] = canon[k]
+    except Exception:
+        pass
+
+    return sorted(names.values(), key=lambda s: s.lower())
+
+
+def build_range_site_ledger(admin_id, start, end):
+    """Date-range per-site ledger (NOT cycle-based).
+
+    For every site_key():
+      opening = Σ Income(credits) dated < start  minus  Σ manual expenses dated < start
+      credit  = Σ Income dated in [start, end]
+      debit   = Σ non-salary expense Transactions in [start, end]
+      balance = opening + credit - debit
+
+    Salary expenses are reference-only and never reduce balance.
+
+    Returns a dict with the same shape build_site_cards() consumes:
+      credit, debit, opening   — {site_key: Decimal}
+      display, latest          — {site_key: str/date}
+      by_cycle, active_key     — stubs (populated so the card's data-monthly
+                                 still has a single bucket for the whole range)
+      totals, all_time         — totals dicts
+      salary_by_site, salary_by_cycle, salary_keys — empty (salary hidden)
+      unmapped                 — {}
+    """
+    from collections import defaultdict
+    from decimal import Decimal as D
+    from finance.services.salary_ledger import (
+        exclude_salary_rows, exclude_salary_incomes,
+    )
+    from finance.services.site_resolver import get_resolver
+
+    resolver = get_resolver(admin_id)
+    try:
+        resolver.unmapped.clear()
+    except Exception:
+        pass
+
+    zero = D('0')
+    opening_credit = defaultdict(lambda: zero)
+    opening_debit  = defaultdict(lambda: zero)
+    credit = defaultdict(lambda: zero)
+    debit  = defaultdict(lambda: zero)
+    display, latest = {}, {}
+
+    def _seen(k, raw, d):
+        if k and k not in display:
+            display[k] = (raw or '').strip()
+        if d and (latest.get(k) is None or d > latest[k]):
+            latest[k] = d
+
+    # Income — credits
+    try:
+        from income.models import Income
+        inc_qs = exclude_salary_incomes(
+            Income.objects.filter(admin_id=admin_id)
+            .only('amount', 'location_site', 'date', 'is_salary')
+        )
+        for i in inc_qs:
+            if not i.date:
+                continue
+            k = resolver.key(i.location_site, 'income')
+            _seen(k, resolver.name(i.location_site), i.date)
+            amt = i.amount or zero
+            if i.date < start:
+                opening_credit[k] += amt
+            elif i.date <= end:
+                credit[k] += amt
+    except Exception:
+        pass
+
+    # Expense Transactions — non-salary (manual) only.
+    exp_qs = exclude_salary_rows(
+        Transaction.objects.filter(admin_id=admin_id, type='expense')
+        .only('amount', 'location_site', 'date')
+    )
+    for t in exp_qs:
+        if not t.date:
+            continue
+        k = resolver.key(t.location_site, 'expense')
+        _seen(k, resolver.name(t.location_site), t.date)
+        amt = t.amount or zero
+        if t.date < start:
+            opening_debit[k] += amt
+        elif t.date <= end:
+            debit[k] += amt
+
+    # Per-site opening = cumulative credit before start - cumulative debit before start.
+    opening = {}
+    for k in set(opening_credit) | set(opening_debit):
+        val = opening_credit.get(k, zero) - opening_debit.get(k, zero)
+        if not CARRY_NEGATIVE and val < zero:
+            val = zero
+        opening[k] = val
+
+    # Totals aggregate across visible range.
+    totals = {
+        'credit':  sum(credit.values(), zero),
+        'debit':   sum(debit.values(), zero),
+        'opening': sum(opening.values(), zero),
+        'salary':  zero,
+    }
+    all_time = {
+        'credit': totals['credit'] + sum(opening_credit.values(), zero),
+        'debit':  totals['debit']  + sum(opening_debit.values(), zero),
+        'salary': zero,
+    }
+
+    # Single-bucket by_cycle — the card's data-monthly JSON keeps one entry
+    # for the whole range so existing repaint JS stays valid.
+    active_key = 'range'
+    by_cycle = {}
+    all_keys = set(opening) | set(credit) | set(debit)
+    for k in all_keys:
+        o = opening.get(k, zero)
+        c = credit.get(k, zero)
+        d_ = debit.get(k, zero)
+        by_cycle[k] = {active_key: {
+            'opening': o, 'credit': c, 'debit': d_, 'balance': o + c - d_,
+        }}
+
+    return {
+        'credit':  {k: credit.get(k, zero)  for k in all_keys},
+        'debit':   {k: debit.get(k, zero)   for k in all_keys},
+        'opening': {k: opening.get(k, zero) for k in all_keys},
+        'display': display, 'latest': latest,
+        'by_cycle': by_cycle, 'active_key': active_key,
+        'totals': totals, 'all_time': all_time,
+        'salary_by_site': {}, 'salary_by_cycle': {}, 'salary_keys': set(),
+        'unmapped': {},
+    }
+
+
 def has_unassigned_transactions(admin_id, txn_type=None):
     """True if any Transaction row for this tenant has a null/empty
     location_site. Used to decide whether to render the "(No Site)" bucket

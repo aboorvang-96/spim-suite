@@ -255,7 +255,7 @@
         <svg style="color:#10b981;" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
         <span>Total Credits</span>
       </div>
-      <p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;letter-spacing:0.02em;">Current Cycle {{ cycle_range_label }}</p>
+      <p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;letter-spacing:0.02em;">Selected range {{ cycle_range_label }}</p>
       <p class="card-value" style="color:#10b981;">+₹{{ cycle_credits|floatformat:2 }}</p>
     </div>
     <div class="summary-card-v5">
@@ -263,7 +263,7 @@
         <svg style="color:#ef4444;" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path d="M13 17h8m0 0v-8m0 8l-8-8-4 4-6-6"/></svg>
         <span>Total Debits</span>
       </div>
-      <p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;letter-spacing:0.02em;">Current Cycle {{ cycle_range_label }}</p>
+      <p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;letter-spacing:0.02em;">Selected range {{ cycle_range_label }}</p>
       <p class="card-value" style="color:#ef4444;">-₹{{ cycle_debits|floatformat:2 }}</p>
     </div>
     <div class="summary-card-v5">
@@ -271,7 +271,7 @@
         <svg style="color:#3b82f6;" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path d="M12 3v18M3 9l9-6 9 6M3 15l9 6 9-6"/></svg>
         <span>Net Balance</span>
       </div>
-      <p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;letter-spacing:0.02em;">Current Cycle {{ cycle_range_label }}</p>
+      <p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;letter-spacing:0.02em;">Selected range {{ cycle_range_label }}</p>
       <p class="card-value" style="{% if cycle_net > 0 %}color:#10b981;{% elif cycle_net < 0 %}color:#ef4444;{% else %}color:#94a3b8;{% endif %}">
         {% if cycle_net > 0 %}+{% endif %}₹{{ cycle_net|floatformat:2 }}
       </p>
@@ -289,12 +289,26 @@
         <option value="">All Accounts</option>
       </select>
 
-      <!-- 2. Date / Month -->
+      <!-- 2. From / To date range (main filter — defaults to current month). -->
+      <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+        <label style="font-size:9px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.05em;margin:0 4px 0 0;">From</label>
+        <input type="date" name="from_date"
+               value="{{ filters.from_date|default:'' }}"
+               class="filter-control-v5" style="width:135px;"
+               title="From date (inclusive)">
+        <label style="font-size:9px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:0.05em;margin:0 4px 0 4px;">To</label>
+        <input type="date" name="to_date"
+               value="{{ filters.to_date|default:'' }}"
+               class="filter-control-v5" style="width:135px;"
+               title="To date (inclusive)">
+      </div>
+
+      <!-- 2b. Month shortcut — optional, fills From/To when From/To are empty. -->
       <input type="month" name="month"
              value="{{ filters.month|default:'' }}"
              class="filter-control-v5"
              style="width:148px;"
-             title="Filter by month">
+             title="Salary cycle ending in this month (ignored when From/To is set)">
 
       <!-- 3. Income Source (JS-populated select, synced from shared sources) -->
       <select name="income_source" id="incFilterIncomeSource"
@@ -411,8 +425,11 @@
     /* Compact card-level month dropdown — mirrors the Expense card picker
        (Issue 5). Capped at 130px, forced inline so the title + dropdown
        stay on one line regardless of any global form-input width:100%. */
+    /* Per-card cycle dropdown REMOVED — cards follow the main From/To
+       filter only. Hidden so legacy JS that queries it keeps no-op'ing. */
     .card-month-picker,
     select.card-month-picker {
+      display: none !important;
       width: auto !important;
       max-width: 130px !important;
       min-width: 0 !important;
@@ -1696,6 +1713,12 @@
       try {
         var body = new URLSearchParams();
         Array.from(selectedSites).forEach(function (s) { body.append('sites', s); });
+        // Scope the delete to the on-screen From/To range.
+        var _u = new URL(location.href);
+        var _f = _u.searchParams.get('from_date') || '{{ filters.from_date|default:"" }}';
+        var _t = _u.searchParams.get('to_date')   || '{{ filters.to_date|default:"" }}';
+        if (_f) body.append('from_date', _f);
+        if (_t) body.append('to_date', _t);
         console.log('[bulk-delete income] POST body:', body.toString());
         var res = await fetch("{% url 'income:delete_incomes_by_sites' %}", {
           method: 'POST',
