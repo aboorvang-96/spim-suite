@@ -961,10 +961,6 @@
                 <!-- CREDIT (from Income module) / DEBIT / BALANCE -->
                 <div class="site-stat-row">
                     <div class="site-stat">
-                        <span class="lbl">Opening (carried forward)</span>
-                        <span class="val opening">{% if group.opening < 0 %}-₹{{ group.opening|floatformat:2|slice:"1:" }}{% else %}{% if group.opening > 0 %}+{% endif %}₹{{ group.opening|floatformat:2 }}{% endif %}</span>
-                    </div>
-                    <div class="site-stat">
                         <span class="lbl">Credit</span>
                         <span class="val credit">+₹{{ group.credit|floatformat:2 }}</span>
                     </div>
@@ -1125,20 +1121,6 @@
                                     {% empty %}
                                     <tr class="empty-row"><td colspan="12" style="text-align:center;color:#94a3b8;padding:20px;">No entries yet for this site.</td></tr>
                                     {% endfor %}
-                                    {# Totals row — per-category total under its own column. #}
-                                    {% if group.entry_rows %}
-                                    <tr class="site-totals-row" style="background:#f1f5f9;font-weight:900;">
-                                        <td class="cell-date">Totals</td>
-                                        <td class="credit">{% if group.entry_credit %}+₹{{ group.entry_credit|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        <td>—</td>
-                                        <td>—</td>
-                                        {% for c in group.cat_total_list %}
-                                        <td class="cat-cell cat-total" data-cat="{{ c.key }}">{% if c.amount %}-₹{{ c.amount|floatformat:2 }}{% else %}—{% endif %}</td>
-                                        {% endfor %}
-                                        <td>—</td>
-                                        <td>—</td>
-                                    </tr>
-                                    {% endif %}
                                     <tr class="cycle-empty-row" hidden><td colspan="12" style="text-align:center;color:#94a3b8;padding:20px;">No entries in this cycle.</td></tr>
                                     <!-- Inline new-row template — clicking + Add opens an editable empty row. -->
                                     <tr class="account-detail-row site-new-row site-day-row" hidden
@@ -1162,17 +1144,7 @@
                                 </tbody>
                             </table>
                         </div>
-                        {# Summary line — overall Debit and Balance, mirrored
-                           from the shared card_groups helper. #}
-                        <div class="site-detail-summary"
-                             style="display:flex;justify-content:flex-end;gap:16px;padding:8px 14px;font-size:12px;font-weight:800;color:#0f172a;background:#f8fafc;border-top:1px solid #e2e8f0;">
-                            <span>Total Debit: <span style="color:#dc2626;">-₹{{ group.entry_debit|floatformat:2 }}</span></span>
-                            <span>Balance: <span style="{% if group.balance >= 0 %}color:#059669;{% else %}color:#dc2626;{% endif %}">{% if group.balance < 0 %}-₹{{ group.balance|floatformat:2|slice:'1:' }}{% else %}+₹{{ group.balance|floatformat:2 }}{% endif %}</span></span>
-                        </div>
-                        <div class="site-detail-actions">
-                            <span class="site-expense-count" data-total="{{ group.count }}" style="font-size:11px;color:#64748b;font-weight:700;">
-                                {{ group.count }} expense{{ group.count|pluralize }} total
-                            </span>
+                        <div class="site-detail-actions" style="justify-content:flex-end;">
                             <button type="button" class="btn-action-mini edit site-new-row-btn"
                                     style="background:#0f172a;color:#fff;border-color:#0f172a;">
                                 + Add Row
@@ -1589,7 +1561,7 @@
         <div class="form-row">
           <div>
             <label class="field-label" for="expDateInput">Date</label>
-            <input id="expDateInput" type="date" name="date" class="form-input" required max="{{ today_ist_iso }}" />
+            <input id="expDateInput" type="date" name="date" class="form-input" required min="{{ date_min_iso }}" max="{{ date_max_iso }}" />
           </div>
           <div id="accountContainer" class="relative">
             <div class="field-head">
@@ -1882,11 +1854,10 @@
     const SAVE_DAY_URL    = "{% url 'expenses:save_day' %}";
 
     function todayISO() {
-      const d = new Date();
-      const y = d.getFullYear();
-      const m = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${y}-${m}-${day}`;
+      // Server-rendered default: today if inside the selected month, else
+      // the 1st of the selected month. Keeps the Add Expense modal in sync
+      // with the inline + Add Row date rules.
+      return '{{ date_default_iso }}';
     }
 
     function setSelectValue(selectEl, value) {
@@ -2269,7 +2240,7 @@
       // Date cell -> date input, NEW rows only. A saved row IS the
       // (site, date) bucket, so its date is its key and stays fixed.
       const dateCell = row.querySelector('.cell-date');
-      if (dateCell && isNew) dateCell.innerHTML = `<input type="date" class="site-row-input row-date" value="${dateVal}" max="{{ today_ist_iso }}">`;
+      if (dateCell && isNew) dateCell.innerHTML = `<input type="date" class="site-row-input row-date" value="${dateVal}" min="{{ date_min_iso }}" max="{{ date_max_iso }}">`;
 
       // Credit / From / To belong to the Income module: they are never
       // touched here, so the day's income stays on screen while its
@@ -2326,6 +2297,8 @@
       fd.set('mode', isNew ? 'new' : 'edit');
       fd.set('site', siteName || '');
       fd.set('date', date);
+      fd.set('range_from', '{{ date_min_iso }}');
+      fd.set('range_to',   '{{ date_max_iso }}');
       let anyAmount = false;
       row.querySelectorAll('.cat-cell').forEach(function (td) {
         const key = td.dataset.cat;
@@ -2528,9 +2501,9 @@
           // Fully reset dataset so values from a previously saved row's
           // clone (paymentBy / vendor / purpose / categoryId / paymentMode
           // / incomeSource / amount) never bleed into the fresh new row.
-          // Today in IST (server-rendered) — toISOString() is UTC and gave
-          // yesterday's date before 05:30 IST.
-          newRow.dataset.date            = '{{ today_ist_iso }}';
+          // Default date for a new row: today if it falls inside the selected
+          // month, otherwise the 1st of the selected month (server-rendered).
+          newRow.dataset.date            = '{{ date_default_iso }}';
           newRow.dataset.remarks         = '';
           newRow.dataset.amount          = '';
           newRow.dataset.expenseCategory = '';

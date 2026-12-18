@@ -354,16 +354,34 @@ def income_list(request):
         request.user, admin_id, seed_site_names, ledger['salary_by_site'],
     )
 
-    # Cycle-scoped KPI tiles (Total Credits / Total Debits / Net Balance) are
-    # the sum of the site cards on this page, so a site filter narrows both.
-    # Net Balance includes what earlier cycles carried forward.
+    # No carry-forward on this page: cards show Credit / Debit / Balance
+    # for the selected range only. Opening is zeroed and Balance recomputed
+    # per card so every figure lives inside the range.
     from decimal import Decimal as _Dec
-    _cycle_credits, _cycle_debits, _cycle_opening = (
-        sum((c[field] for c in sites_grouped), _Dec('0'))
-        for field in ('credit', 'debit', 'opening')
-    )
-    _cycle_net = _cycle_opening + _cycle_credits - _cycle_debits
+    for _g in sites_grouped:
+        _g['opening'] = _Dec('0')
+        _g['balance'] = (_g.get('credit') or _Dec('0')) - (_g.get('debit') or _Dec('0'))
+
+    # Range-scoped KPI tiles (Total Credits / Total Debits / Net Balance) are
+    # the sum of the site cards on this page, so a site filter narrows both.
+    _cycle_credits = sum((c['credit'] for c in sites_grouped), _Dec('0'))
+    _cycle_debits  = sum((c['debit']  for c in sites_grouped), _Dec('0'))
+    _cycle_opening = _Dec('0')
+    _cycle_net = _cycle_credits - _cycle_debits
     _cycle_range_label = _cycle_label(from_date, to_date)
+
+    # Date-picker bounds for inline Add Row and inline Edit.
+    # min = range start; max = min(range end, today IST); default = today
+    # if today falls inside the selected range, otherwise the range start.
+    _today_date = today_ist()
+    _range_from = from_date
+    _range_to = to_date if to_date <= _today_date else _today_date
+    date_min_iso = _range_from.isoformat()
+    date_max_iso = _range_to.isoformat()
+    if _range_from <= _today_date <= _range_to:
+        date_default_iso = _today_date.isoformat()
+    else:
+        date_default_iso = date_min_iso
 
     from django.utils import timezone as _tz
     return render(request, 'income/list.html', {
@@ -420,6 +438,10 @@ def income_list(request):
         # Month-Year selector value — empty means "Custom".
         'selected_month':      _selected_month_for_range_income(from_date, to_date),
         'today_ist_month':     today_ist().strftime('%Y-%m'),
+        'today_ist_iso':       today_ist().isoformat(),
+        'date_min_iso':        date_min_iso,
+        'date_max_iso':        date_max_iso,
+        'date_default_iso':    date_default_iso,
     })
 
 
@@ -1075,6 +1097,17 @@ def income_add(request):
     if _parse_is_salary(request.POST):
         return _salary_income_upsert(request, admin_id, ajax)
 
+    # Inline row saves carry the on-screen From/To range. A date outside
+    # that window is rejected so an inline Add can't slip an entry into a
+    # different month than the one the user is looking at.
+    _range_err = _check_range(request)
+    if _range_err:
+        if ajax:
+            return JsonResponse({'success': False, 'message': _range_err,
+                                 'errors': {'date': [_range_err]}}, status=400)
+        messages.error(request, _range_err)
+        return redirect('income:list')
+
     form = IncomeForm(request.user, request.POST)
 
     if form.is_valid():
@@ -1124,6 +1157,25 @@ def income_add(request):
 def _parse_is_salary(post):
     v = (post.get('is_salary') or '').strip().lower()
     return v in ('1', 'true', 'on', 'yes')
+
+
+def _check_range(request):
+    """Reject an income row whose date falls outside the inline row's
+    on-screen From/To range. Returns an error string, or '' when the date
+    is in range (or no range was supplied — legacy callers)."""
+    from finance.views import _parse_iso_date as _pid
+    r_from = _pid(request.POST.get('range_from'))
+    r_to   = _pid(request.POST.get('range_to'))
+    if not (r_from or r_to):
+        return ''
+    d = _pid(request.POST.get('date'))
+    if d is None:
+        return ''
+    if r_from and d < r_from:
+        return 'Date is outside the selected month.'
+    if r_to and d > r_to:
+        return 'Date is outside the selected month.'
+    return ''
 
 
 def _salary_income_upsert(request, admin_id, ajax):
@@ -1248,6 +1300,14 @@ def income_edit(request, pk):
     # target; the helper's own query decides which row to update.
     if _parse_is_salary(request.POST):
         return _salary_income_upsert(request, get_admin_id(request.user), ajax)
+
+    _range_err = _check_range(request)
+    if _range_err:
+        if ajax:
+            return JsonResponse({'success': False, 'message': _range_err,
+                                 'errors': {'date': [_range_err]}}, status=400)
+        messages.error(request, _range_err)
+        return redirect('income:list')
 
     form = IncomeForm(request.user, request.POST, instance=income)
 
@@ -1391,10 +1451,11 @@ def _income_card_rows(admin_id, site_key, start, end):
     grouped = _grp(None, _items)
 
     ledger = build_range_site_ledger(admin_id, start, end)
-    opening = ledger['opening'].get(skey, _D('0'))
     credit  = ledger['credit'].get(skey, _D('0'))
     debit   = ledger['debit'].get(skey, _D('0'))
-    balance = opening + credit - debit
+    # No carry-forward in per-card downloads: figures live inside the range.
+    opening = _D('0')
+    balance = credit - debit
 
     try:
         from projects.utils import client_site_label
@@ -1449,7 +1510,6 @@ def export_income_card_pdf(request, site_key=''):
         ),
         Spacer(1, 6),
         Paragraph(
-            f"Opening Rs {float(data['opening']):,.2f} &nbsp;&middot;&nbsp; "
             f"Credit Rs {float(data['credit']):,.2f} &nbsp;&middot;&nbsp; "
             f"Debit Rs {float(data['debit']):,.2f} &nbsp;&middot;&nbsp; "
             f"Balance Rs {float(data['balance']):,.2f}",
@@ -1471,8 +1531,6 @@ def export_income_card_pdf(request, site_key=''):
                 f"+Rs {float(r['credit']):,.2f}",
                 r['remarks'] or '-',
             ])
-    rows.append(['Totals', '', '',
-                 f"+Rs {float(data['credit_total']):,.2f}", ''])
 
     tbl = Table(rows, repeatRows=1)
     tbl.setStyle(TableStyle([
@@ -1481,16 +1539,8 @@ def export_income_card_pdf(request, site_key=''):
         ('FONTSIZE',   (0, 0), (-1, -1), 8),
         ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#cbd5e1')),
         ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
-        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f8fafc')),
-        ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
     ]))
     story.append(tbl)
-    story.append(Spacer(1, 8))
-    story.append(Paragraph(
-        f"<b>Total Credit:</b> Rs {float(data['credit_total']):,.2f} "
-        f"&nbsp;&nbsp;|&nbsp;&nbsp; <b>Balance:</b> Rs {float(data['balance']):,.2f}",
-        label,
-    ))
     doc.build(story)
 
     fname = 'income_{site}_{f}_to_{t}.pdf'.format(
@@ -1524,16 +1574,15 @@ def export_income_card_excel(request, site_key=''):
     ws['A1'].font = Font(bold=True, size=14)
     ws['A2'] = f'{data["start"].strftime("%d %b %Y")} → {data["end"].strftime("%d %b %Y")}'
 
-    ws['A4'] = 'Opening'; ws['B4'] = float(data['opening'])
-    ws['A5'] = 'Credit';  ws['B5'] = float(data['credit'])
-    ws['A6'] = 'Debit';   ws['B6'] = float(data['debit'])
-    ws['A7'] = 'Balance'; ws['B7'] = float(data['balance'])
-    for r in range(4, 8):
+    ws['A4'] = 'Credit';  ws['B4'] = float(data['credit'])
+    ws['A5'] = 'Debit';   ws['B5'] = float(data['debit'])
+    ws['A6'] = 'Balance'; ws['B6'] = float(data['balance'])
+    for r in range(4, 7):
         ws.cell(row=r, column=1).font = bold
         ws.cell(row=r, column=2).number_format = '#,##0.00'
 
     header = ['Date', 'From', 'To', 'Amount', 'Remarks']
-    hdr_row = 9
+    hdr_row = 8
     for i, h in enumerate(header, start=1):
         c = ws.cell(row=hdr_row, column=i, value=h)
         c.font = bold
@@ -1552,20 +1601,6 @@ def export_income_card_excel(request, site_key=''):
             ws.cell(row=r, column=3, value=row['to_accounts']   or '')
             ws.cell(row=r, column=4, value=float(row['credit'])).number_format = '#,##0.00'
             ws.cell(row=r, column=5, value=row['remarks'] or '')
-
-    # Totals row.
-    r += 1
-    ws.cell(row=r, column=1, value='Totals').font = bold
-    ws.cell(row=r, column=4, value=float(data['credit_total'])).number_format = '#,##0.00'
-    for i in range(1, 6):
-        ws.cell(row=r, column=i).font = bold
-
-    # Summary line.
-    r += 2
-    ws.cell(row=r, column=1, value='Total Credit').font = bold
-    ws.cell(row=r, column=2, value=float(data['credit_total'])).number_format = '#,##0.00'
-    ws.cell(row=r, column=4, value='Balance').font = bold
-    ws.cell(row=r, column=5, value=float(data['balance'])).number_format = '#,##0.00'
 
     for i, w in enumerate((14, 22, 22, 14, 36), start=1):
         ws.column_dimensions[chr(64 + i)].width = w

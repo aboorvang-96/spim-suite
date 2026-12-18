@@ -275,7 +275,6 @@
       <p class="card-value" style="{% if cycle_net > 0 %}color:#10b981;{% elif cycle_net < 0 %}color:#ef4444;{% else %}color:#94a3b8;{% endif %}">
         {% if cycle_net > 0 %}+{% endif %}₹{{ cycle_net|floatformat:2 }}
       </p>
-      {% if cycle_opening %}<p style="font-size:11px;font-weight:600;color:#64748b;margin:2px 0 0;">Includes ₹{{ cycle_opening|floatformat:2 }} carried forward</p>{% endif %}
     </div>
   </section>
 
@@ -612,10 +611,6 @@
         <!-- CREDIT / DEBIT / BALANCE -->
         <div class="site-stat-row">
           <div class="site-stat">
-            <span class="lbl">Opening (carried forward)</span>
-            <span class="val opening">{% if group.opening < 0 %}-₹{{ group.opening|floatformat:2|slice:"1:" }}{% else %}{% if group.opening > 0 %}+{% endif %}₹{{ group.opening|floatformat:2 }}{% endif %}</span>
-          </div>
-          <div class="site-stat">
             <span class="lbl">Credit</span>
             <span class="val credit">+₹{{ group.credit|floatformat:2 }}</span>
           </div>
@@ -798,14 +793,6 @@
                     </td>
                   </tr>
                   {% endfor %}
-                  {# Totals row and summary line. #}
-                  {% if group.entry_rows %}
-                  <tr class="site-totals-row" style="background:#f1f5f9;font-weight:900;">
-                    <td colspan="3" class="cell-date">Totals</td>
-                    <td class="cell-amount num">+₹{{ group.entry_credit|floatformat:2 }}</td>
-                    <td colspan="2"></td>
-                  </tr>
-                  {% endif %}
                   <tr class="inline-income-cycle-empty" hidden>
                     <td colspan="6" style="text-align:center;color:#94a3b8;padding:16px;">
                       No income entries in this cycle.
@@ -813,14 +800,6 @@
                   </tr>
                 </tbody>
               </table>
-            </div>
-            {# Summary line — overall Credit and Balance. Credit and Debit
-               come from the shared card_groups helper; Balance is the
-               ledger figure the card header already shows. #}
-            <div class="site-detail-summary"
-                 style="display:flex;justify-content:flex-end;gap:16px;padding:8px 14px;font-size:12px;font-weight:800;color:#0f172a;background:#f8fafc;border-top:1px solid #e2e8f0;">
-              <span>Total Credit: <span style="color:#059669;">+₹{{ group.entry_credit|floatformat:2 }}</span></span>
-              <span>Balance: <span style="{% if group.balance >= 0 %}color:#059669;{% else %}color:#dc2626;{% endif %}">{% if group.balance < 0 %}-₹{{ group.balance|floatformat:2|slice:'1:' }}{% else %}+₹{{ group.balance|floatformat:2 }}{% endif %}</span></span>
             </div>
             <div class="site-detail-actions" style="display:flex;justify-content:flex-end;padding:10px 14px;">
               <button type="button" class="btn-action-mini edit inline-add-row-btn"
@@ -906,10 +885,12 @@
   const ADD_URL          = "{% url 'income:add' %}";
   function EDIT_URL(pk)  { return `/income/${pk}/edit/`; }
   function DEL_URL(pk)   { return `/income/${pk}/delete/`; }
-  const TODAY_ISO = (() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-  })();
+  // Server-rendered date bounds: default is today if it falls inside the
+  // selected month, otherwise the 1st of that month; min/max clamp the
+  // picker to the selected month (max additionally capped at today IST).
+  const TODAY_ISO    = '{{ date_default_iso }}';
+  const DATE_MIN_ISO = '{{ date_min_iso }}';
+  const DATE_MAX_ISO = '{{ date_max_iso }}';
 
   function esc(s) {
     if (s === null || s === undefined) return '';
@@ -954,7 +935,7 @@
   function buildEditRow(data) {
     // data: { id (nullable), date, from, to, amount, remarks }
     return `
-      <td><input type="date" class="inline-input inline-date" value="${esc(data.date || TODAY_ISO)}" max="${TODAY_ISO}"></td>
+      <td><input type="date" class="inline-input inline-date" value="${esc(data.date || TODAY_ISO)}" min="${DATE_MIN_ISO}" max="${DATE_MAX_ISO}"></td>
       <td><div class="autocomplete-wrap">
             <input type="text" class="inline-input inline-from" data-field="from_account" autocomplete="off" value="${esc(data.from || '')}" placeholder="From">
             <div class="autocomplete-menu"></div>
@@ -1140,6 +1121,8 @@
     body.set('income_type', '');
     body.set('payment_by', '');
     body.set('description', '');
+    body.set('range_from', DATE_MIN_ISO);
+    body.set('range_to',   DATE_MAX_ISO);
     btn.disabled = true;
     try {
       const resp = await fetch(url, {

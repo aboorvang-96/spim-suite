@@ -789,6 +789,22 @@ def save_expense_day(request):
     except ValidationError as exc:
         return JsonResponse({'success': False, 'message': ' '.join(exc.messages)}, status=400)
 
+    # Inline row saves carry the on-screen From/To range. A date outside
+    # that window is rejected so the inline Add / Edit can't slip an entry
+    # into a different month than the one the user is looking at.
+    range_from = _parse_iso_date(request.POST.get('range_from'))
+    range_to = _parse_iso_date(request.POST.get('range_to'))
+    if range_from and date < range_from:
+        return JsonResponse({
+            'success': False,
+            'message': 'Date is outside the selected month.',
+        }, status=400)
+    if range_to and date > range_to:
+        return JsonResponse({
+            'success': False,
+            'message': 'Date is outside the selected month.',
+        }, status=400)
+
     if (request.POST.get('action') or '') == 'delete':
         wanted = {int(x) for x in request.POST.get('pks', '').split(',') if x.strip().isdigit()}
         with db_tx.atomic():
@@ -1343,6 +1359,27 @@ def transaction_list(request):
     # the range is custom — the template then renders "Custom".
     selected_month = _selected_month_for_range(_range_start, _range_end)
 
+    # No carry-forward on this page: cards show Credit / Debit / Balance
+    # for the selected range only. The shared ledger helper keeps Opening
+    # populated for other consumers; we zero it here and recompute Balance
+    # as Credit - Debit so every card figure lives inside the range.
+    from decimal import Decimal as _Dec
+    for _g in sites_grouped:
+        _g['opening'] = _Dec('0')
+        _g['balance'] = (_g.get('credit') or _Dec('0')) - (_g.get('debit') or _Dec('0'))
+
+    # Date-picker bounds for inline Add Row, Edit and the Add Expense modal.
+    # min = range start; max = min(range end, today IST); default = today
+    # if today falls inside the selected range, otherwise the range start.
+    _today_date = today_ist()
+    date_min_iso = _range_start.isoformat()
+    _max_date = _range_end if _range_end <= _today_date else _today_date
+    date_max_iso = _max_date.isoformat()
+    if _range_start <= _today_date <= _max_date:
+        date_default_iso = _today_date.isoformat()
+    else:
+        date_default_iso = date_min_iso
+
     return render(request, 'finance/list.html', {
         'transactions':        transactions_list,
         'transactions_json':   transactions_json,
@@ -1371,6 +1408,9 @@ def transaction_list(request):
         'today_default_active':  today_default_active,
         'is_date_scoped':        bool(exact_date),
         'today_ist_iso':         timezone.localdate().isoformat(),
+        'date_min_iso':          date_min_iso,
+        'date_max_iso':          date_max_iso,
+        'date_default_iso':      date_default_iso,
         'location_sites_json':  _location_sites_json(request.user),
         'income_sources_json':  _shared_sources_json(request.user),
         'accounts_json':        _shared_accounts_json(request.user),
@@ -2139,10 +2179,11 @@ def _card_download_rows(admin_id, site_key, start, end):
     grouped = _grp(_exp_items, _inc_items)
 
     ledger = build_range_site_ledger(admin_id, start, end)
-    opening = ledger['opening'].get(skey, _D('0'))
     credit  = ledger['credit'].get(skey, _D('0'))
     debit   = ledger['debit'].get(skey, _D('0'))
-    balance = opening + credit - debit
+    # No carry-forward in per-card downloads: figures live inside the range.
+    opening = _D('0')
+    balance = credit - debit
 
     try:
         from projects.utils import client_site_label
@@ -2202,7 +2243,6 @@ def export_card_pdf(request, site_key):
         ),
         Spacer(1, 6),
         Paragraph(
-            f"Opening Rs {float(data['opening']):,.2f} &nbsp;&middot;&nbsp; "
             f"Credit Rs {float(data['credit']):,.2f} &nbsp;&middot;&nbsp; "
             f"Debit Rs {float(data['debit']):,.2f} &nbsp;&middot;&nbsp; "
             f"Balance Rs {float(data['balance']):,.2f}",
@@ -2233,18 +2273,6 @@ def export_card_pdf(request, site_key):
             row.append(r['remarks'] or '-')
             rows.append(row)
 
-    # Totals row: per-category total under its own column. Overall Debit
-    # and Balance are shown on a separate summary line below.
-    totals = ['Totals',
-              (f"+Rs {float(data['credit_total']):,.2f}"
-               if data['credit_total'] else '-'),
-              '', '']
-    for c in cats:
-        v = data['cat_totals'].get(c) or 0
-        totals.append(f"-Rs {float(v):,.2f}" if v else '-')
-    totals.append('')
-    rows.append(totals)
-
     tbl = Table(rows, repeatRows=1)
     tbl.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f1f5f9')),
@@ -2253,16 +2281,8 @@ def export_card_pdf(request, site_key):
         ('FONTSIZE',   (0, 0), (-1, -1), 8),
         ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#cbd5e1')),
         ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
-        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor('#f8fafc')),
-        ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
     ]))
     story.append(tbl)
-    story.append(Spacer(1, 8))
-    story.append(Paragraph(
-        f"<b>Total Debit:</b> Rs {float(data['debit_total']):,.2f} "
-        f"&nbsp;&nbsp;|&nbsp;&nbsp; <b>Balance:</b> Rs {float(data['balance']):,.2f}",
-        label,
-    ))
     doc.build(story)
 
     fname = 'expense_{site}_{f}_to_{t}.pdf'.format(
@@ -2298,18 +2318,17 @@ def export_card_excel(request, site_key):
     ws['A1'].font = Font(bold=True, size=14)
     ws['A2'] = f'{data["start"].strftime("%d %b %Y")} → {data["end"].strftime("%d %b %Y")}'
 
-    ws['A4'] = 'Opening'; ws['B4'] = float(data['opening'])
-    ws['A5'] = 'Credit';  ws['B5'] = float(data['credit'])
-    ws['A6'] = 'Debit';   ws['B6'] = float(data['debit'])
-    ws['A7'] = 'Balance'; ws['B7'] = float(data['balance'])
-    for r in range(4, 8):
+    ws['A4'] = 'Credit';  ws['B4'] = float(data['credit'])
+    ws['A5'] = 'Debit';   ws['B5'] = float(data['debit'])
+    ws['A6'] = 'Balance'; ws['B6'] = float(data['balance'])
+    for r in range(4, 7):
         ws.cell(row=r, column=1).font = bold
         ws.cell(row=r, column=2).number_format = '#,##0.00'
 
     header = ['Date', 'Credit', 'From', 'To',
               'Food', 'Room', 'Diesel', 'Travel', 'Ticket', 'Misc./Others',
               'Remarks']
-    hdr_row = 9
+    hdr_row = 8
     for i, h in enumerate(header, start=1):
         c = ws.cell(row=hdr_row, column=i, value=h)
         c.font = bold
@@ -2334,25 +2353,6 @@ def export_card_excel(request, site_key):
                 if v:
                     ws.cell(row=r, column=i, value=float(v)).number_format = '#,##0.00'
             ws.cell(row=r, column=11, value=row['remarks'] or '')
-
-    # Totals row — per-category total under its own column.
-    r += 1
-    ws.cell(row=r, column=1, value='Totals').font = bold
-    if data['credit_total']:
-        ws.cell(row=r, column=2, value=float(data['credit_total'])).number_format = '#,##0.00'
-    for i, c in enumerate(cats, start=5):
-        v = data['cat_totals'].get(c) or 0
-        if v:
-            ws.cell(row=r, column=i, value=float(v)).number_format = '#,##0.00'
-    for i in range(1, 12):
-        ws.cell(row=r, column=i).font = bold
-
-    # Summary line: overall Debit and Balance.
-    r += 2
-    ws.cell(row=r, column=1, value='Total Debit').font = bold
-    ws.cell(row=r, column=2, value=float(data['debit_total'])).number_format = '#,##0.00'
-    ws.cell(row=r, column=4, value='Balance').font = bold
-    ws.cell(row=r, column=5, value=float(data['balance'])).number_format = '#,##0.00'
 
     for i, w in enumerate((14, 14, 22, 22, 10, 10, 10, 10, 10, 14, 30), start=1):
         ws.column_dimensions[chr(64 + i)].width = w
