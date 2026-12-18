@@ -14,6 +14,7 @@ urlpatterns = [
     path('card/_other/excel/',         views.export_income_card_excel, {'site_key': ''}, name='card_export_excel_other'),
     path('<int:pk>/edit/', views.income_edit, name='edit'),
     path('<int:pk>/delete/', views.income_delete, name='delete'),
+    path('entry/<int:pk>/update/', views.update_income_entry, name='entry_update'),
     path('bulk-delete-by-sites/', views.delete_incomes_by_sites, name='delete_incomes_by_sites'),
     path('debug-site-match/',     views.debug_site_match_income, name='debug_site_match'),
     path('api/sources/', views.shared_sources_api, name='sources_api'),

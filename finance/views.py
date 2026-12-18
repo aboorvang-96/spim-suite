@@ -1559,6 +1559,33 @@ def delete_transaction(request, pk):
 
 
 @login_required
+def update_expense_entry(request, pk):
+    """Per-entry update for the Expense Manager card entries popup.
+    Updates only amount, expense_category and description on one Transaction
+    row — never touches site, date, type or salary flags."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'message': 'POST required'}, status=405)
+    t = get_object_or_404(
+        Transaction, pk=pk, admin_id=get_admin_id(request.user), type='expense'
+    )
+    from decimal import Decimal as _D, InvalidOperation
+    try:
+        amount = _D((request.POST.get('amount') or '').strip())
+        if amount <= 0:
+            raise InvalidOperation
+    except (InvalidOperation, ValueError, TypeError):
+        return JsonResponse({'success': False, 'message': 'Invalid amount.'}, status=400)
+    cat = (request.POST.get('expense_category') or '').strip().lower()[:20]
+    remarks = (request.POST.get('description') or '').strip()[:500]
+    t.amount = amount
+    if cat:
+        t.expense_category = cat
+    t.description = remarks
+    t.save(update_fields=['amount', 'expense_category', 'description'])
+    return JsonResponse({'success': True})
+
+
+@login_required
 def delete_expenses_by_sites(request):
     """Bulk-delete every expense Transaction whose location_site matches
     one of the site names in `sites[]` (case-insensitive). Scope is

@@ -1364,7 +1364,7 @@ def income_delete(request, pk):
         income = get_object_or_404(Income, pk=pk, admin_id=get_admin_id(request.user))
     else:
         income = get_object_or_404(Income, pk=pk, user=request.user)
-        
+
     if request.method == 'POST':
         title = income.title
         income.delete()
@@ -1373,6 +1373,31 @@ def income_delete(request, pk):
         messages.success(request, f'Income "{title}" deleted.')
         return redirect('income:list')
     return render(request, 'income/confirm_delete.html', {'income': income})
+
+
+@login_required
+def update_income_entry(request, pk):
+    """Per-entry update for the Income card entries popup. Updates only
+    amount, from_account, to_account and remarks on one Income row."""
+    if request.method != 'POST':
+        return JsonResponse({'success': False, 'message': 'POST required'}, status=405)
+    if is_admin_user(request.user):
+        income = get_object_or_404(Income, pk=pk, admin_id=get_admin_id(request.user))
+    else:
+        income = get_object_or_404(Income, pk=pk, user=request.user)
+    from decimal import Decimal as _D, InvalidOperation
+    try:
+        amount = _D((request.POST.get('amount') or '').strip())
+        if amount <= 0:
+            raise InvalidOperation
+    except (InvalidOperation, ValueError, TypeError):
+        return JsonResponse({'success': False, 'message': 'Invalid amount.'}, status=400)
+    income.amount       = amount
+    income.from_account = (request.POST.get('from_account') or '').strip()[:200]
+    income.to_account   = (request.POST.get('to_account') or '').strip()[:200]
+    income.remarks      = (request.POST.get('remarks') or '').strip()[:500]
+    income.save(update_fields=['amount', 'from_account', 'to_account', 'remarks'])
+    return JsonResponse({'success': True})
 
 
 def _income_safe_filename(s):

@@ -735,21 +735,14 @@
                   {% for r in group.entry_rows %}
                   <tr class="inline-income-row site-date-row{% if r.entry_count > 1 %} site-multi-row{% endif %}"
                       data-date="{{ r.date|date:'Y-m-d' }}"
+                      data-date-label="{{ r.date|date:'d M, Y' }}"
                       data-entry-count="{{ r.entry_count }}"
                       {% if r.entry_count == 1 %}{% with only=r.income_items.0 %}data-income-id="{{ only.id }}"
                       data-amount="{{ only.amount|stringformat:'s' }}"
                       data-from-account="{{ only.from_account }}"
                       data-to-account="{{ only.to_account }}"
                       data-remarks="{{ only.remarks }}"{% endwith %}{% endif %}>
-                    <td class="cell-date">
-                        {% if r.entry_count > 1 %}
-                        <button type="button" class="site-date-expand"
-                                aria-expanded="false"
-                                title="Show individual entries"
-                                style="border:none;background:#0f172a;color:#fff;font-weight:900;font-size:10px;border-radius:4px;width:16px;height:16px;line-height:1;cursor:pointer;margin-right:6px;">+</button>
-                        {% endif %}
-                        {{ r.date|date:"d M, Y" }}
-                    </td>
+                    <td class="cell-date">{{ r.date|date:"d M, Y" }}</td>
                     <td class="cell-from">{{ r.from_accounts|default:"-" }}</td>
                     <td class="cell-to">{{ r.to_accounts|default:"-" }}</td>
                     <td class="cell-amount num">+₹{{ r.credit|floatformat:2 }}</td>
@@ -759,33 +752,19 @@
                       <button type="button" class="btn-action-mini edit inline-row-edit-btn">Edit</button>
                       <button type="button" class="btn-action-mini delete inline-row-del-btn">Del</button>
                       {% else %}
-                      <span style="font-size:10px;color:#94a3b8;font-weight:700;">{{ r.entry_count }} entries</span>
+                      <button type="button" class="btn-action-mini edit income-entries-btn">Edit</button>
+                      <ul class="row-entries-list" hidden>
+                        {% for inc in r.income_items %}
+                        <li data-id="{{ inc.id }}"
+                            data-amount="{{ inc.amount|stringformat:'s' }}"
+                            data-from="{{ inc.from_account }}"
+                            data-to="{{ inc.to_account }}"
+                            data-remarks="{{ inc.remarks }}"></li>
+                        {% endfor %}
+                      </ul>
                       {% endif %}
                     </td>
                   </tr>
-                  {% if r.entry_count > 1 %}
-                  {% for inc in r.income_items %}
-                  <tr class="inline-income-row site-date-sub-row"
-                      data-parent-date="{{ r.date|date:'Y-m-d' }}" hidden
-                      style="background:#f8fafc;"
-                      data-income-id="{{ inc.id }}"
-                      data-date="{{ r.date|date:'Y-m-d' }}"
-                      data-amount="{{ inc.amount|stringformat:'s' }}"
-                      data-from-account="{{ inc.from_account }}"
-                      data-to-account="{{ inc.to_account }}"
-                      data-remarks="{{ inc.remarks }}">
-                    <td class="cell-date" style="padding-left:28px;color:#64748b;font-style:italic;">↳</td>
-                    <td class="cell-from">{{ inc.from_account|default:"-" }}</td>
-                    <td class="cell-to">{{ inc.to_account|default:"-" }}</td>
-                    <td class="cell-amount num">+₹{{ inc.amount|floatformat:2 }}</td>
-                    <td class="cell-remarks">{{ inc.remarks|default:"-"|truncatechars:80 }}</td>
-                    <td style="text-align:center;white-space:nowrap;">
-                      <button type="button" class="btn-action-mini edit inline-row-edit-btn">Edit</button>
-                      <button type="button" class="btn-action-mini delete inline-row-del-btn">Del</button>
-                    </td>
-                  </tr>
-                  {% endfor %}
-                  {% endif %}
                   {% empty %}
                   <tr class="inline-income-empty-row">
                     <td colspan="6" style="text-align:center;color:#94a3b8;padding:16px;">
@@ -1911,5 +1890,135 @@ window.addEventListener('load', function () {
   url.searchParams.delete('edit_income');
   window.history.replaceState(null, '', url);
 });
+</script>
+
+{# Entries popup — opens from the single-row Edit button on multi-entry dates. #}
+<div id="incEntriesModal" style="position:fixed;inset:0;background:rgba(15,23,42,0.55);display:none;align-items:center;justify-content:center;z-index:9000;">
+  <div style="background:#fff;border-radius:10px;width:100%;max-width:640px;box-shadow:0 20px 50px rgba(0,0,0,0.3);">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #e2e8f0;">
+      <h3 style="margin:0;font-size:16px;font-weight:800;color:#0f172a;"><span id="incEntriesTitle">Entries</span></h3>
+      <button type="button" id="incEntriesClose" aria-label="Close" style="border:none;background:transparent;font-size:22px;cursor:pointer;color:#64748b;">&times;</button>
+    </div>
+    <div style="padding:14px 18px;max-height:60vh;overflow:auto;">
+      <ul id="incEntriesList" style="list-style:none;margin:0;padding:0;"></ul>
+    </div>
+  </div>
+</div>
+<style>
+  #incEntriesModal.open { display:flex !important; }
+  .inc-entry-card { border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:10px; background:#f8fafc; }
+  .inc-entry-card .row { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; font-size:12px; }
+  .inc-entry-card .actions { display:flex; gap:6px; margin-left:auto; }
+  .inc-entry-card input { padding:4px 6px; font-size:12px; border:1px solid #cbd5e1; border-radius:4px; background:#fff; }
+  .inc-entry-card.editing .static { display:none; }
+  .inc-entry-card:not(.editing) .edit-form { display:none; }
+</style>
+<script>
+(function () {
+  const CSRF = '{{ csrf_token }}';
+  const INC_DELETE_URL = "{% url 'income:delete' 0 %}";
+  const INC_UPDATE_URL = "/income/entry/__PK__/update/";
+  const modal = document.getElementById('incEntriesModal');
+  const list  = document.getElementById('incEntriesList');
+  const title = document.getElementById('incEntriesTitle');
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  }
+  function fmt(n) { return '₹' + (Number(n || 0)).toFixed(2); }
+  function render(li) {
+    const id = li.dataset.id;
+    const amount = li.dataset.amount || '0';
+    const from = li.dataset.from || '';
+    const to   = li.dataset.to || '';
+    const rem  = li.dataset.remarks || '';
+    return (
+      '<div class="inc-entry-card" data-id="' + esc(id) + '">' +
+        '<div class="row static">' +
+          '<span><b>+' + fmt(amount) + '</b></span>' +
+          '<span>From: <b>' + esc(from || '—') + '</b></span>' +
+          '<span>To: <b>' + esc(to || '—') + '</b></span>' +
+          '<span>Remarks: ' + esc(rem || '—') + '</span>' +
+          '<span class="actions">' +
+            '<button type="button" class="btn-action-mini edit inc-entry-edit">Edit</button>' +
+            '<button type="button" class="btn-action-mini delete inc-entry-del">Del</button>' +
+          '</span>' +
+        '</div>' +
+        '<div class="edit-form">' +
+          '<div class="row">' +
+            '<label>Amount <input type="number" step="0.01" min="0.01" class="ef-amount" value="' + esc(amount) + '"></label>' +
+            '<label>From <input type="text" class="ef-from" value="' + esc(from) + '"></label>' +
+            '<label>To <input type="text" class="ef-to" value="' + esc(to) + '"></label>' +
+          '</div>' +
+          '<div class="row" style="margin-top:6px;">' +
+            '<label style="flex:1 1 100%;">Remarks <input type="text" class="ef-remarks" value="' + esc(rem) + '" style="width:100%;"></label>' +
+          '</div>' +
+          '<div class="row" style="margin-top:6px;">' +
+            '<span class="actions">' +
+              '<button type="button" class="btn-action-mini edit inc-entry-save">Save</button>' +
+              '<button type="button" class="btn-action-mini inc-entry-cancel">Cancel</button>' +
+            '</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function open(row) {
+    title.textContent = 'Entries · ' + (row.dataset.dateLabel || row.dataset.date || '');
+    const items = row.querySelectorAll('.row-entries-list > li');
+    list.innerHTML = Array.prototype.map.call(items, function (li) {
+      return '<li>' + render(li) + '</li>';
+    }).join('');
+    modal.classList.add('open');
+  }
+  function close() { modal.classList.remove('open'); }
+
+  document.addEventListener('click', function (e) {
+    const btn = e.target.closest('.income-entries-btn');
+    if (btn) { e.preventDefault(); open(btn.closest('tr')); return; }
+    if (e.target.id === 'incEntriesClose' || e.target === modal) { close(); return; }
+  });
+
+  list.addEventListener('click', function (e) {
+    const card = e.target.closest('.inc-entry-card');
+    if (!card) return;
+    const id = card.dataset.id;
+
+    if (e.target.classList.contains('inc-entry-del')) {
+      if (!confirm('Delete this income entry? This cannot be undone.')) return;
+      fetch(INC_DELETE_URL.replace(/\/0\/$/, '/' + id + '/'), {
+        method: 'POST',
+        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
+      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
+        .then(function (d) {
+          if (d && d.success) location.reload();
+          else alert((d && d.message) || 'Could not delete.');
+        }).catch(function () { alert('Could not delete.'); });
+      return;
+    }
+    if (e.target.classList.contains('inc-entry-edit')) { card.classList.add('editing'); return; }
+    if (e.target.classList.contains('inc-entry-cancel')) { card.classList.remove('editing'); return; }
+    if (e.target.classList.contains('inc-entry-save')) {
+      const fd = new FormData();
+      fd.set('amount',  card.querySelector('.ef-amount').value.trim());
+      fd.set('from_account', card.querySelector('.ef-from').value);
+      fd.set('to_account',   card.querySelector('.ef-to').value);
+      fd.set('remarks', card.querySelector('.ef-remarks').value);
+      fetch(INC_UPDATE_URL.replace('__PK__', id), {
+        method: 'POST',
+        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
+        body: fd,
+      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
+        .then(function (d) {
+          if (d && d.success) location.reload();
+          else alert((d && d.message) || 'Could not save.');
+        }).catch(function () { alert('Could not save.'); });
+      return;
+    }
+  });
+})();
 </script>
 {% endblock %}
