@@ -277,6 +277,12 @@
                 <svg width="11" height="11" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                 Save Selected
             </button>
+            {% if is_admin %}
+            <label title="Also show machines with no attendance or saved work for this date">
+                <input type="checkbox" id="chk-show-all-machines" onchange="toggleShowAllMachines(this.checked)">
+                Show all machines
+            </label>
+            {% endif %}
             <span id="wl-status-msg" style="font-size:.73rem;color:#64748b;"></span>
         </div>
 
@@ -718,6 +724,17 @@ const IS_ADMIN    = {{ is_admin|yesno:'true,false' }};
 
 // ── State ──────────────────────────────────────────────────────────────────
 let logMap       = {};   // { location_id: entry } for the current date
+// Machines that are relevant for the selected date (attendance referenced
+// them, or a WorkLog has real content). Everything else is hidden unless
+// the admin toggles "Show all machines". Server provides this per date.
+let visibleMachineIds   = new Set();
+// { site_id: ["Alice", "Bob", …] } — attendance has a site but no machine.
+let noMachineSites      = {};
+// Admin-only. Default OFF; forces the full registry to render so users can
+// still edit/move/delete unused machines, and so freshly added machines
+// show before anyone marks attendance for them.
+let showAllMachines     = false;
+let attendanceCount     = 0;   // raw attendance row count for the date
 let summaryRows  = [];
 let activeTab    = 'log';
 // Django context injects today_ist_iso (Asia/Kolkata). Prefer that over
@@ -935,6 +952,22 @@ function renderMachineRows() {
         return;
     }
 
+    // Date-driven: only machines flagged by the server (attendance for the
+    // date references them, or a WorkLog with real content exists) survive
+    // the filter. "Show all machines" bypasses it so admins can still work
+    // on machines nobody has touched on this date.
+    const filterByDate = !showAllMachines;
+    const nothingForDate =
+        filterByDate && !visibleMachineIds.size
+        && !Object.keys(noMachineSites).length && !attendanceCount;
+    if (nothingForDate) {
+        container.innerHTML = `<div class="wl-tree-empty">
+            No attendance entered for this date.
+            ${IS_ADMIN ? 'Tick <strong>Show all machines</strong> to edit the registry anyway.' : ''}
+        </div>`;
+        return;
+    }
+
     // First render: auto-expand the first client and its first site.
     if (!_treeDefaultsApplied) {
         _treeDefaultsApplied = true;
@@ -949,10 +982,19 @@ function renderMachineRows() {
 
     refreshUnassignedBanner();
 
-    container.innerHTML = treeData.map(client => {
+    const renderedHtml = treeData.map(client => {
         const cOpen  = expandedClients.has(client.id);
-        const cName  = jsonAttr(client.name);
         const sitesHtml = (client.sites || []).map(site => {
+            const visibleMachines = filterByDate
+                ? (site.machines || []).filter(m => visibleMachineIds.has(m.id))
+                : (site.machines || []);
+            const noMachineEmps = noMachineSites[site.id] || [];
+            // Hide a site when nothing on the selected date touches it:
+            // no visible machine row, no "site but no machine" fallback,
+            // no attendance either. "Show all machines" overrides.
+            if (filterByDate && !visibleMachines.length && !noMachineEmps.length) {
+                return '';
+            }
             const sOpen = expandedSites.has(site.id);
             const sName = jsonAttr(site.name);
             return `
@@ -970,14 +1012,15 @@ function renderMachineRows() {
                             onclick="event.stopPropagation(); openEntityEditModal('site', ${site.id});">✏️</button>
                         <button type="button" class="wl-icon-btn" title="Delete site"
                             onclick="event.stopPropagation(); openEntityDeleteModal('site', ${site.id});">🗑️</button>` : ''}
-                        <span class="wl-count">${site.machine_count || 0} machine(s)</span>
+                        <span class="wl-count">${visibleMachines.length} machine(s)</span>
                     </div>
                 </div>
                 <div class="wl-site-body${sOpen ? ' open' : ''}" id="site-body-${site.id}">
-                    ${renderSiteMachineTable(site)}
+                    ${renderSiteMachineTable(site, visibleMachines, noMachineEmps)}
                 </div>
               </div>`;
-        }).join('');
+        }).filter(Boolean).join('');
+        if (filterByDate && !sitesHtml) return '';
         return `
           <div class="wl-client" data-client-id="${client.id}">
             <div class="wl-client-header${cOpen ? ' expanded' : ''}" onclick="toggleClient(${client.id})">
@@ -998,16 +1041,43 @@ function renderMachineRows() {
                 ${sitesHtml || '<div class="wl-site-empty">No sites yet under this client.</div>'}
             </div>
           </div>`;
-    }).join('');
+    }).filter(Boolean).join('');
+    container.innerHTML = renderedHtml
+        || `<div class="wl-tree-empty">No attendance entered for this date.</div>`;
 }
 
-function renderSiteMachineTable(site) {
-    if (!site.machines || !site.machines.length) {
-        return `<div class="wl-site-empty">No machines registered for this site.</div>`;
+function toggleShowAllMachines(v) {
+    showAllMachines = !!v;
+    renderMachineRows();
+}
+
+function renderSiteMachineTable(site, visibleMachines, noMachineEmps) {
+    const machines = visibleMachines !== undefined ? visibleMachines : (site.machines || []);
+    const noMachList = noMachineEmps || [];
+    if (!machines.length && !noMachList.length) {
+        return `<div class="wl-site-empty">${
+            showAllMachines ? 'No machines registered for this site.'
+                             : 'Nothing entered here for this date.'
+        }</div>`;
     }
     const dateVal = document.getElementById('wl-date')?.value || TODAY_ISO;
 
-    const bodyRows = site.machines.map(m => renderMachineRow(m, dateVal, site.id)).join('');
+    let bodyRows = machines.map(m => renderMachineRow(m, dateVal, site.id)).join('');
+    if (noMachList.length) {
+        // Attendance for this date flagged this site but picked no machine —
+        // show a non-editable info row so the admin can see who worked here.
+        const names = noMachList.map(escHtml).join(', ');
+        bodyRows += `
+            <tr class="wl-nomachine-row">
+                <td colspan="8" style="padding:.5rem .75rem;font-size:.75rem;color:#92400e;background:#fffbeb;">
+                    <strong>No machine entered.</strong>
+                    Attendance marked for this site: ${names}.
+                </td>
+            </tr>`;
+    }
+    if (!machines.length) {
+        return `<div class="table-container"><table class="wl-inline-table"><tbody>${bodyRows}</tbody></table></div>`;
+    }
     return `
       <div class="table-container">
         <table class="wl-inline-table">
@@ -1691,9 +1761,23 @@ async function loadLogForDate() {
         if (data.statuses  && data.statuses.length)  statusesList = data.statuses;
         if (data.employees && data.employees.length)  employeesList = data.employees;
 
-        // Build a map: location_id → entry
+        // Refresh the tree so freshly added / renamed / moved items appear
+        // without a page reload.
+        if (data.tree) treeData = data.tree;
+
+        // Build a map: location_id → entry. Prefill rows are unsaved shells
+        // backed by attendance (no WorkLog yet); merge them in so the usual
+        // renderer can treat them uniformly.
         logMap = {};
         (data.entries || []).forEach(e => { logMap[e.location_id] = e; });
+        (data.prefill || []).forEach(e => {
+            if (!logMap[e.location_id]) logMap[e.location_id] = e;
+        });
+
+        visibleMachineIds = new Set(data.visible_machine_ids || []);
+        (data.prefill || []).forEach(e => visibleMachineIds.add(e.location_id));
+        noMachineSites    = data.no_machine_sites || {};
+        attendanceCount   = data.attendance_count || 0;
 
         syncSummaryLocationDropdown(data.locations || machinesList);
         renderMachineRows();
@@ -1774,7 +1858,11 @@ async function deleteRow(locId, logId) {
 
 // ── Save all selected rows ─────────────────────────────────────────────────
 async function saveSelected() {
-    const checked = [...document.querySelectorAll('.row-chk:checked')];
+    const checked = [...document.querySelectorAll('.row-chk:checked')]
+        // Visible rows only: a hidden row stays checked in the DOM when its
+        // ancestor is collapsed, but saving it would reach outside what the
+        // user is looking at.
+        .filter(c => { const r = c.closest('tr'); return r && r.offsetParent !== null; });
     if (!checked.length) { showToast('Select at least one row.', 'error'); return; }
 
     const msg = document.getElementById('wl-status-msg');
@@ -1821,8 +1909,13 @@ async function saveSelected() {
 }
 
 // ── Select all checkbox ────────────────────────────────────────────────────
+// Acts only on the rows the user can currently see, so "Show all machines"
+// off doesn't tick anything the user can't check manually either.
 function toggleSelectAll(val) {
-    document.querySelectorAll('.row-chk').forEach(c => c.checked = val);
+    document.querySelectorAll('.row-chk').forEach(c => {
+        const row = c.closest('tr');
+        if (row && row.offsetParent !== null) c.checked = val;
+    });
 }
 
 // ── Fetch Summary Data ─────────────────────────────────────────────────────

@@ -9,12 +9,14 @@ from .models import (
 )
 from .forms import ProjectForm, TaskForm
 from .decorators import admin_required
-from .utils import bump_work_detail_suggestion
+from .utils import bump_work_detail_suggestion, script_json
 from accounts.views import get_admin_id
 from employees.models import Employee
 from branches.models import LocationSite
 from datetime import date as date_type
-from django.db.models import F
+from django.db import IntegrityError, transaction
+from django.db.models import F, Q
+from django.db.models.functions import Trim
 from django.utils import timezone
 import json
 
@@ -186,12 +188,12 @@ def work_log_dashboard(request):
     )
 
     return render(request, 'projects/work_log.html', {
-        'machines_json':  json.dumps(machines),
-        'employees_json': json.dumps(employees),
-        'statuses_json':  json.dumps(statuses),
-        'tree_json':      json.dumps(tree),
-        'clients_json':   json.dumps(clients_flat),
-        'sites_json':     json.dumps(sites_flat),
+        'machines_json':  script_json(machines),
+        'employees_json': script_json(employees),
+        'statuses_json':  script_json(statuses),
+        'tree_json':      script_json(tree),
+        'clients_json':   script_json(clients_flat),
+        'sites_json':     script_json(sites_flat),
         # Shared site list (incl. "(No Site)") for the Site filter inputs.
         'site_choice_names': _shared_site_names(admin_id),
         # UX-only gate for the tree's Edit/Delete icon buttons. The
@@ -252,8 +254,39 @@ def _build_projects_tree(admin_id):
     return tree
 
 
+# apply_worklog_sideeffect creates every WorkLog with tmp=1. When the employee
+# later leaves the machine that 1 stays behind, so on an unlocked row with no
+# text and no employees it is not evidence of real content.
+_ATTENDANCE_STUB_TMP = 1
+
+
+def _worklog_has_content(log, qualified_emps):
+    """True when a WorkLog holds something a person entered, as opposed to the
+    empty row left behind after its employee was moved / marked absent / deleted."""
+    return bool(
+        getattr(log, 'locked', False)
+        or (log.work_details or '').strip()
+        or (log.remarks or '').strip()
+        or qualified_emps
+        or (log.tmp or 0) > _ATTENDANCE_STUB_TMP
+    )
+
+
 def _work_log_json(request, admin_id):
-    """Return filtered WorkLog entries as JSON for the Daily Work Log tab."""
+    """
+    JSON for the Daily Work Log tab. Read-only: never creates or deletes rows.
+
+    `entries` are the saved WorkLogs. The date-driven view is described by:
+      tree                 full Client → Site → Machine registry (fresh)
+      visible_machine_ids  machines used on the date (attendance or content)
+      prefill              unsaved rows for machines that attendance references
+                           but that have no WorkLog yet
+      no_machine_sites     {site_id: [employee names]} — site without a machine
+      attendance_count     attendance rows of any status on the date
+    """
+    from attendance.models import AttendanceRecord     # deferred: circular safety
+    from attendance.services import _WORKING_STATUSES  # same rule as the sync
+
     qs = WorkLog.objects.filter(admin_id=admin_id).select_related('location').prefetch_related('employees')
 
     f_date     = request.GET.get('date', '').strip()
@@ -261,8 +294,13 @@ def _work_log_json(request, admin_id):
     f_site     = request.GET.get('site', '').strip()
     f_remarks  = request.GET.get('remarks', '').strip()
 
+    on_date = None
     if f_date:
-        qs = qs.filter(date=f_date)
+        try:
+            on_date = date_type.fromisoformat(f_date)
+        except ValueError:
+            return JsonResponse({'error': 'Invalid date.'}, status=400)
+        qs = qs.filter(date=on_date)
     if f_location:
         qs = qs.filter(location_id=f_location)
     if f_site:
@@ -282,17 +320,60 @@ def _work_log_json(request, admin_id):
     # — i.e. the newest, which is the row Work Summary displays. Rows
     # whose location was SET_NULL'd (location_id IS NULL) are omitted
     # because they cannot be attached to any machine row on this tab.
-    entries_by_loc = {}
+    logs_by_loc = {}
     for log in qs:
-        loc_key = log.location_id
-        if not loc_key:
-            continue
-        if loc_key in entries_by_loc:
-            continue
-        emps           = list(log.employees.all())
-        emp_ids        = [e.pk for e in emps]
-        emp_names      = [e.name for e in emps]
-        qualified_emps = _attendance_qualified_emps(emps, log.date)
+        if log.location_id and log.location_id not in logs_by_loc:
+            logs_by_loc[log.location_id] = log
+    logs = list(logs_by_loc.values())
+
+    # Attendance status of every linked employee, in one query (same rule as
+    # _attendance_qualified_emps: working status, or no record at all).
+    linked_ids = {e.pk for log in logs for e in log.employees.all()}
+    status_map = {}
+    if linked_ids:
+        status_map = {
+            (emp_id, d): status
+            for emp_id, d, status in AttendanceRecord.objects.filter(
+                employee_id__in=linked_ids, date__in={log.date for log in logs},
+            ).values_list('employee_id', 'date', 'status')
+        }
+
+    # Attendance on the selected date: machine → [(employee id, name)].
+    # One record per employee + date is guaranteed by unique_together.
+    att_rows = []
+    if on_date:
+        att_rows = list(
+            AttendanceRecord.objects
+            .filter(admin_id=admin_id, date=on_date)
+            .order_by('employee__name')
+            .values('employee_id', 'employee__name', 'status',
+                    'machine_id', 'site_ref_id', 'working_site')
+        )
+    working_rows = [r for r in att_rows if r['status'] in _WORKING_STATUSES]
+    att_by_machine = {}
+    for r in working_rows:
+        if r['machine_id']:
+            att_by_machine.setdefault(r['machine_id'], []).append(
+                (r['employee_id'], r['employee__name'])
+            )
+
+    used_machine_ids = set(att_by_machine)
+    shown_emp_ids    = set()   # employees already listed on a visible machine
+    entries_by_loc   = {}
+    for loc_key, log in logs_by_loc.items():
+        qualified_emps = [
+            e for e in log.employees.all()
+            if status_map.get((e.pk, log.date)) in (None, *_WORKING_STATUSES)
+        ]
+        emp_pairs = [(e.pk, e.name) for e in qualified_emps]
+        seen      = {pk for pk, _ in emp_pairs}
+        emp_pairs += [p for p in att_by_machine.get(loc_key, []) if p[0] not in seen]
+        emp_ids   = [pk for pk, _ in emp_pairs]
+        emp_names = [name for _, name in emp_pairs]
+        if _worklog_has_content(log, qualified_emps):
+            used_machine_ids.add(loc_key)
+        if loc_key in used_machine_ids:
+            shown_emp_ids.update(emp_ids)
         entries_by_loc[loc_key] = {
             'id':            log.pk,
             'date':          log.date.strftime('%d-%m-%Y'),
@@ -301,7 +382,7 @@ def _work_log_json(request, admin_id):
             'location_name': log.location.name if log.location else '—',
             'site':          log.site or '',
             'work_details':  log.work_details or '',
-            'tmp':           len(qualified_emps),
+            'tmp':           len(emp_pairs),
             'remarks':       log.remarks or '',
             'employee_ids':  emp_ids,
             'employee_names': emp_names,
@@ -309,9 +390,60 @@ def _work_log_json(request, admin_id):
         }
     entries = [{'sl': i, **e} for i, e in enumerate(entries_by_loc.values(), start=1)]
 
+    tree = _build_projects_tree(admin_id)
+    machine_info = {}   # machine id → (name, site name); active registry only
+    site_id_by_name = {}
+    for c in tree:
+        for s in c['sites']:
+            site_id_by_name[s['name'].strip().lower()] = s['id']
+            for m in s['machines']:
+                machine_info[m['id']] = (m['name'], s['name'])
+    tree_site_ids = set(site_id_by_name.values())
+
+    prefill = []
+    for machine_id, pairs in att_by_machine.items():
+        if machine_id in entries_by_loc or machine_id not in machine_info:
+            continue
+        name, site_name = machine_info[machine_id]
+        shown_emp_ids.update(pk for pk, _ in pairs)
+        prefill.append({
+            'id':             None,
+            'date':           on_date.strftime('%d-%m-%Y'),
+            'date_iso':       on_date.isoformat(),
+            'location_id':    machine_id,
+            'location_name':  name,
+            'site':           site_name,
+            'work_details':   '',
+            'tmp':            len(pairs),
+            'remarks':        '',
+            'employee_ids':   [pk for pk, _ in pairs],
+            'employee_names': [n for _, n in pairs],
+            'locked':         False,
+        })
+
+    # Site entered but no machine. Employees already listed on a machine (e.g.
+    # logged from SPIM Lite) are skipped. Mobile rows carry the site only as
+    # `working_site` text, so fall back to matching that against the registry.
+    no_machine_sites = {}
+    for r in working_rows:
+        if r['machine_id'] or r['employee_id'] in shown_emp_ids:
+            continue
+        site_id = r['site_ref_id'] or site_id_by_name.get(
+            (r['working_site'] or '').strip().lower()
+        )
+        if site_id in tree_site_ids:
+            no_machine_sites.setdefault(site_id, []).append(r['employee__name'])
+
     locations = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name'))
     statuses  = list(WorkStatus.objects.filter(admin_id=admin_id).values('id', 'name'))
-    employees = list(Employee.objects.filter(admin_id=admin_id, status='active').values('id', 'employee_id', 'name'))
+    # Include since-deactivated employees who worked on this date, otherwise
+    # their chips would render blank.
+    employees = list(
+        Employee.objects
+        .filter(admin_id=admin_id)
+        .filter(Q(status='active') | Q(pk__in=shown_emp_ids))
+        .values('id', 'employee_id', 'name')
+    )
     sites = list(
         WorkLog.objects.filter(admin_id=admin_id)
         .values_list('site', flat=True)
@@ -324,6 +456,11 @@ def _work_log_json(request, admin_id):
         'sites':     sites,
         'statuses':  statuses,
         'employees': employees,
+        'tree':                tree,
+        'prefill':             prefill,
+        'visible_machine_ids': sorted(used_machine_ids & set(machine_info)),
+        'no_machine_sites':    no_machine_sites,
+        'attendance_count':    len(att_rows),
     })
 
 
@@ -692,12 +829,19 @@ def add_work_status(request):
 @require_POST
 def add_machine_location(request):
     """
-    AJAX: add a new machine number.
+    AJAX: add a machine under a site, or surface the existing one.
 
-    Post-restructure a Site FK is required — the tree UI can no longer
-    render a machine without knowing which Site it belongs under. The
-    "+ Add Machine" modal always sends `site_id`; callers that omit it
-    receive a 400 rather than silently landing under Unassigned.
+    Behaviour (2026-12 rewrite — shared by the Projects tree and the new
+    Attendance "+ Add machine" inline flow):
+      * `name` is trimmed; interior whitespace is kept as given.
+      * A case-insensitive match (admin, site, trimmed name) returns the
+        existing machine with `success=True` — the caller selects it in
+        place of a fresh insert, so repeated clicks are idempotent.
+      * A case-insensitive match (admin, trimmed name) under a DIFFERENT
+        site is rejected: the model's `unique_together=(admin_id, name)`
+        makes this a tenant-wide name clash, and we must not silently
+        swap the machine's site.
+      * A missing or non-tenant `site_id` yields 400.
     """
     try:
         data     = json.loads(request.body)
@@ -709,19 +853,55 @@ def add_machine_location(request):
         if not site_id:
             return JsonResponse({'success': False, 'error': 'Site is required.'})
         site = get_object_or_404(Site, pk=site_id, admin_id=admin_id)
-        existing = MachineLocation.objects.filter(admin_id=admin_id, name__iexact=name).first()
-        if existing:
-            # Same-name machine already exists — surface it rather than
-            # creating a case-different duplicate that unique_together
-            # would reject on MySQL and accept on SQLite.
+        same_site_match = (
+            MachineLocation.objects
+            .filter(admin_id=admin_id, site=site)
+            .annotate(_trim_name=Trim('name'))
+            .filter(_trim_name__iexact=name)
+            .first()
+        )
+        if same_site_match:
+            return JsonResponse({
+                'success': True, 'id': same_site_match.pk,
+                'name':    same_site_match.name,
+                'site_id': site.pk, 'created': False,
+            })
+        cross_site = (
+            MachineLocation.objects
+            .filter(admin_id=admin_id)
+            .exclude(site=site)
+            .annotate(_trim_name=Trim('name'))
+            .filter(_trim_name__iexact=name)
+            .select_related('site')
+            .first()
+        )
+        if cross_site:
+            other_site = cross_site.site.name if cross_site.site_id else '—'
             return JsonResponse({
                 'success': False,
-                'error':   f'Machine "{existing.name}" already exists.',
-                'id':      existing.pk,
+                'error':   f'Machine "{cross_site.name}" already exists under {other_site}.',
+                'id':      cross_site.pk,
+                'site_id': cross_site.site_id,
+            }, status=400)
+        try:
+            with transaction.atomic():
+                loc = MachineLocation.objects.create(
+                    admin_id=admin_id, name=name, site=site,
+                )
+        except IntegrityError:
+            # Raced with another request; re-read and return it.
+            loc = MachineLocation.objects.filter(
+                admin_id=admin_id, name__iexact=name,
+            ).first()
+            if not loc:
+                return JsonResponse(
+                    {'success': False, 'error': 'Could not create machine. Please retry.'},
+                    status=500,
+                )
+            return JsonResponse({
+                'success': True, 'id': loc.pk, 'name': loc.name,
+                'site_id': loc.site_id, 'created': False,
             })
-        loc = MachineLocation.objects.create(
-            admin_id=admin_id, name=name, site=site,
-        )
         return JsonResponse({
             'success': True, 'id': loc.pk, 'name': loc.name,
             'site_id': site.pk, 'created': True,

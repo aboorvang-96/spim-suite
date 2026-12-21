@@ -10,6 +10,25 @@ from django.utils import timezone
 from .models import WorkDetailSuggestion
 
 
+def script_json(value):
+    """JSON-encode `value` for embedding inside a <script> block.
+
+    Escapes the four characters that can break out of a script context
+    (`<`, `>`, `&`, line separators). Returns a `SafeString` so Django's
+    template engine does not HTML-escape the JSON again.
+    """
+    import json as _json
+    from django.utils.safestring import mark_safe
+    s = _json.dumps(value).translate({
+        ord('<'): '\\u003c',
+        ord('>'): '\\u003e',
+        ord('&'): '\\u0026',
+        0x2028:   '\\u2028',
+        0x2029:   '\\u2029',
+    })
+    return mark_safe(s)
+
+
 def sites_for_admin(admin_id, restrict_attendance_to=None):
     """Canonical site-name list for a tenant.
 
