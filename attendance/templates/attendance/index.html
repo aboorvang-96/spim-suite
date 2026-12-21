@@ -1711,6 +1711,10 @@ async function createMachineForRow(itemEl, name, siteId) {
             input.value  = result.name || name;
             const hidden = wrap.querySelector('.row-machine-id');
             if (hidden) hidden.value = String(id);
+            if (!PROJECT_MACHINES.some(m => m.id === id)) {
+                PROJECT_MACHINES.push({ id: id, name: result.name || name, site_id: siteId });
+            }
+            _clearMachineSiteConflict(input.closest('tr'));
             refreshMachineHint(input.closest('tr'));
             if (result.success) showAlert('attAlert', 'Machine "' + (result.name || name) + '" created.', 'success');
             return;
@@ -1830,6 +1834,18 @@ function _clearSiteWarning(tr) {
     if (!el) return;
     el.textContent = '';
     el.style.display = 'none';
+}
+
+function _showMachineUnresolvedHint(tr, msg) {
+    if (!tr) return;
+    const wrap = tr.querySelector('.ac-wrap[data-role="machine"]');
+    if (!wrap) return;
+    _clearMachineSiteConflict(tr);
+    const banner = document.createElement('div');
+    banner.className = 'machine-conflict-banner';
+    banner.style.cssText = 'margin-top:4px;padding:.35rem .5rem;background:#fef3c7;border:1px solid #fcd34d;border-radius:4px;font-size:.68rem;color:#92400e;';
+    banner.textContent = msg;
+    wrap.appendChild(banner);
 }
 
 function _showMachineClearedHint(tr) {
@@ -2037,7 +2053,36 @@ async function createMachineInline() {
                 const hidden = _addMachineTargetWrap.querySelector('.row-machine-id');
                 if (input)  input.value  = result.name;
                 if (hidden) hidden.value = String(result.id);
-                refreshMachineHint(input?.closest('tr'));
+                // Fill the row's Site from the chosen site so a save that
+                // follows doesn't skip the just-created machine. Every other
+                // unsaved row in the table is left untouched (no reload).
+                const tr = input?.closest('tr');
+                if (tr) {
+                    const site = PROJECT_SITES.find(s => s.id === siteId);
+                    if (site) {
+                        const sInput = tr.querySelector('.row-clientsite');
+                        const cH     = tr.querySelector('.row-client-id');
+                        const sH     = tr.querySelector('.row-site-id');
+                        const client = PROJECT_CLIENTS.find(c => c.id === site.client_id);
+                        const counts = {};
+                        PROJECT_SITES.forEach(x => { counts[x.name] = (counts[x.name] || 0) + 1; });
+                        const dup = counts[site.name] > 1 && client;
+                        if (sInput) sInput.value = dup ? `${site.name} (${client.name})` : site.name;
+                        if (cH) cH.value = site.client_id ? String(site.client_id) : '';
+                        if (sH) sH.value = String(site.id);
+                        _clearSiteWarning(tr);
+                    }
+                    _clearMachineSiteConflict(tr);
+                }
+                refreshMachineHint(tr);
+            }
+            // Mirror the new machine into the embedded registry so Summary
+            // dropdowns and the next Add Machine modal pick it up without a
+            // page reload. Idempotent on `id`.
+            if (!PROJECT_MACHINES.some(m => m.id === result.id)) {
+                PROJECT_MACHINES.push({
+                    id: result.id, name: result.name, site_id: siteId,
+                });
             }
             closeAddMachineModal();
             showAlert('attAlert', 'Machine "' + result.name + '" created.', 'success');
@@ -2273,6 +2318,7 @@ function saveBulkAttendance() {
     // Guard: free text in the Site box that didn't resolve to a saved site
     // must not silently drop; warn and bail so the admin fixes it.
     var unresolvedSite = false;
+    var unresolvedMachine = false;
     rows.forEach(function(tr) {
         var label = (tr.querySelector('.row-clientsite')?.value || '').trim();
         var sid   = parseInt(tr.querySelector('.row-site-id')?.value) || null;
@@ -2282,9 +2328,22 @@ function saveBulkAttendance() {
         } else {
             _clearSiteWarning(tr);
         }
+        // Typed but not picked: either the admin meant to add it (click "+
+        // Add") or it's a typo. Either way, never drop it silently — show
+        // a warning and block this row's save until it's resolved.
+        var mName = (tr.querySelector('.row-machine')?.value || '').trim();
+        var mId   = parseInt(tr.querySelector('.row-machine-id')?.value) || null;
+        if (mName && !mId) {
+            _showMachineUnresolvedHint(tr, 'This machine is not in Projects. Pick one from the list, or click "+ Add" to create it.');
+            unresolvedMachine = true;
+        } else {
+            _clearMachineSiteConflict(tr);
+        }
     });
-    if (unresolvedSite) {
-        showAlert('attAlert', 'One or more rows have a site that is not saved in Projects. Fix them and try again.', 'error');
+    if (unresolvedSite || unresolvedMachine) {
+        showAlert('attAlert',
+            'One or more rows have a site or machine that is not saved in Projects. Fix them and try again.',
+            'error');
         return;
     }
 
