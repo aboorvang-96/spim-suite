@@ -27,6 +27,7 @@ urlpatterns = [
     # ── Projects restructure: Client / Site / Work Details autocomplete ──
     path('clients/add/',                views.add_project_client,     name='add_project_client'),
     path('sites/add/',                  views.add_site,               name='add_site'),
+    path('sites/add-with-client/',      views.add_client_site,        name='add_client_site'),
     path('sites/<int:site_id>/move/',   views.move_site,              name='move_site'),
     path('machines/<int:machine_id>/move/', views.move_machine,       name='move_machine'),
     path('clients/<int:client_id>/edit/',     views.edit_project_client,   name='edit_project_client'),

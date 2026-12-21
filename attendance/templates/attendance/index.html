@@ -501,6 +501,9 @@
                         </div>
                     </div>
                     <button type="button" id="editAttModeBtn" class="btn btn-secondary btn-sm" onclick="toggleEditAttendanceMode()" title="Allow editing already-marked attendance">✏️ Edit Attendance</button>
+                    {% if is_admin %}
+                    <button type="button" id="addSiteToolbarBtn" class="btn btn-secondary btn-sm" onclick="openAddClientSiteStandalone()" title="Create a new site in Projects">+ Add New Site</button>
+                    {% endif %}
                     <button type="button" class="btn btn-secondary btn-sm" onclick="clearAllSelections()">Clear Selection</button>
                     <button type="button" class="btn btn-primary btn-sm" onclick="saveBulkAttendance()">Save Selected</button>
                 </div>
@@ -809,12 +812,16 @@
             are reused instead of duplicated.
         </p>
         <div class="form-group mb-3">
-            <label class="text-xs font-semibold text-slate-600">Client Name <span style="color:#e11d48">*</span></label>
-            <input type="text" id="csClient" class="form-input w-full" placeholder="e.g. Gamesa">
-        </div>
-        <div class="form-group mb-3">
             <label class="text-xs font-semibold text-slate-600">Site Name <span style="color:#e11d48">*</span></label>
             <input type="text" id="csSite" class="form-input w-full" placeholder="e.g. Radhapuram">
+        </div>
+        <div class="form-group mb-3">
+            <label class="text-xs font-semibold text-slate-600">Client Name <span style="color:#64748b;font-weight:400;">(optional)</span></label>
+            <input type="text" id="csClient" class="form-input w-full" placeholder="Pick existing or type new. Leave blank for UNKNOWN CLIENT." list="csClientList">
+            <datalist id="csClientList"></datalist>
+            <div style="font-size:.66rem;color:#64748b;margin-top:.25rem;">
+                Leave blank and the site is created under <strong>UNKNOWN CLIENT</strong>. You can move it to another client later from Projects.
+            </div>
         </div>
         <div id="csError" class="alert-badge" style="display:none;background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;"></div>
         <div class="flex justify-end gap-2">
@@ -1754,10 +1761,27 @@ function onClientSiteInput(input) {
             items = await res.json();
         } catch (e) { items = []; }
 
+        const typed = q;
+        const typedLower = typed.toLowerCase();
+        const exactHit = items.some(it => {
+            // Strip any trailing " (Client)" disambiguator before comparing.
+            const base = (it.label || '').replace(/\s*\([^)]*\)\s*$/, '').trim().toLowerCase();
+            return base === typedLower;
+        });
         let html = items.map(it =>
             `<div class="ac-item" onmousedown="pickClientSite(this, ${it.client_id}, ${it.site_id}, '${escAttr(it.label)}')">${escHtml(it.label)}</div>`
         ).join('');
-        if (!html) html = `<div class="ac-empty">No saved sites match. Add one in Projects first.</div>`;
+        if (IS_ADMIN && !exactHit) {
+            // "+ Add '<typed>' as new site" (bottom row). When typed is blank,
+            // offer a generic "+ Add new site" entry that opens an empty modal.
+            const addLabel = typed
+                ? `+ Add "${escHtml(typed)}" as new site`
+                : '+ Add new site';
+            html += `<div class="ac-item ac-add" style="color:#1d4ed8;font-weight:600;border-top:1px solid #e2e8f0;"
+                       onmousedown="openAddClientSiteInline(this, '${escAttr(typed)}')">${addLabel}</div>`;
+        } else if (!html) {
+            html = `<div class="ac-empty">No saved sites match. Add one in Projects first.</div>`;
+        }
         _acShowPanel(input, html);
     }, 200));
 }
@@ -1865,26 +1889,55 @@ function _showMachineClearedHint(tr) {
 /* ── Add Client/Site inline (admin-only) ─────────────────────────────────── */
 let _addCsTargetWrap = null;
 
+function _populateCsClientList() {
+    // Datalist for the Client input — lets the admin pick an existing
+    // client or type a new one. Uses the tenant-scoped PROJECT_CLIENTS
+    // registry embedded at page render, refreshed by createClientSiteInline.
+    const dl = document.getElementById('csClientList');
+    if (!dl) return;
+    const seen = new Set();
+    const opts = [];
+    PROJECT_CLIENTS.slice()
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+        .forEach(c => {
+            const k = (c.name || '').toLowerCase();
+            if (!k || seen.has(k)) return;
+            seen.add(k);
+            opts.push(`<option value="${escAttr(c.name)}"></option>`);
+        });
+    dl.innerHTML = opts.join('');
+}
+
 function openAddClientSiteInline(itemEl, typedText) {
-    _addCsTargetWrap = itemEl.closest('.ac-wrap');
-    const input = _addCsTargetWrap.querySelector('.ac-input');
-    _acHidePanel(input);
-    // If the user typed "Client / Site", pre-split. Otherwise, seed Site
-    // with the typed text and leave Client blank so the admin fills it.
+    // Opened from inside a row's Site autocomplete. itemEl → the "+ Add …"
+    // item in the dropdown; _addCsTargetWrap carries the row's ac-wrap so
+    // the created site gets selected in that row on success.
+    _addCsTargetWrap = itemEl ? itemEl.closest('.ac-wrap') : null;
+    const input = _addCsTargetWrap ? _addCsTargetWrap.querySelector('.ac-input') : null;
+    if (input) _acHidePanel(input);
+    // If the user typed "Client / Site", pre-split so they can see both
+    // halves. Otherwise seed Site with the typed text and leave Client blank.
     let client = '', site = '';
-    if (typedText.includes('/')) {
-        const parts = typedText.split('/');
+    const t = (typedText || '').trim();
+    if (t.includes('/')) {
+        const parts = t.split('/');
         client = (parts[0] || '').trim();
         site   = (parts.slice(1).join('/') || '').trim();
     } else {
-        site = typedText.trim();
+        site = t;
     }
     document.getElementById('csClient').value = client;
     document.getElementById('csSite').value   = site;
+    _populateCsClientList();
     const err = document.getElementById('csError');
     err.style.display = 'none'; err.textContent = '';
     document.getElementById('addClientSiteModal').classList.add('active');
-    setTimeout(() => document.getElementById(client ? 'csSite' : 'csClient').focus(), 100);
+    setTimeout(() => document.getElementById(site ? 'csClient' : 'csSite').focus(), 100);
+}
+
+function openAddClientSiteStandalone() {
+    // Toolbar entry point — no row context, just register the site.
+    openAddClientSiteInline(null, '');
 }
 
 function closeAddClientSiteModal() {
@@ -1893,62 +1946,78 @@ function closeAddClientSiteModal() {
 }
 
 async function createClientSiteInline() {
-    const clientName = document.getElementById('csClient').value.trim();
     const siteName   = document.getElementById('csSite').value.trim();
+    const clientName = document.getElementById('csClient').value.trim();
     const errEl      = document.getElementById('csError');
     const showErr    = msg => { errEl.textContent = msg; errEl.style.display = 'block'; };
-    if (!clientName) { showErr('Client name is required.'); return; }
-    if (!siteName)   { showErr('Site name is required.');   return; }
+    if (!siteName) { showErr('Site name is required.'); return; }
     const btn = document.getElementById('csCreateBtn');
     btn.disabled = true;
     try {
-        // Client: create if missing, reuse if the server reports "already exists".
-        let clientId = null;
-        const cRes = await fetch('/projects/clients/add/', {
+        // One atomic call: creates the UNKNOWN CLIENT if needed, creates the
+        // site, and registers the LocationSite entry so Income/Expense/Salary
+        // dropdowns pick it up. Dedupe is server-side and case-insensitive.
+        const res = await fetch('/projects/sites/add-with-client/', {
             method:  'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken(), 'X-Requested-With': 'XMLHttpRequest' },
-            body:    JSON.stringify({ name: clientName, is_active: true }),
+            body:    JSON.stringify({ site_name: siteName, client_name: clientName }),
         });
-        const cResult = await cRes.json();
-        if (cResult.success || cResult.id) {
-            clientId = cResult.id;
-        } else {
-            showErr(cResult.error || 'Failed to create client.');
+        let result;
+        try { result = await res.json(); }
+        catch (e) { showErr('Server returned a non-JSON response.'); return; }
+        if (!res.ok || !result.success) {
+            showErr(result && result.error ? result.error : 'Failed to create site.');
             return;
         }
-        // Site under that client — same forgiving pattern.
-        let siteId = null;
-        const sRes = await fetch('/projects/sites/add/', {
-            method:  'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken(), 'X-Requested-With': 'XMLHttpRequest' },
-            body:    JSON.stringify({ name: siteName, client_id: clientId }),
-        });
-        const sResult = await sRes.json();
-        if (sResult.success || sResult.id) {
-            siteId = sResult.id;
-        } else {
-            showErr(sResult.error || 'Failed to create site.');
-            return;
+        const siteId      = result.site_id;
+        const createdSite = result.site_name;
+        const finalClientId   = result.client_id;
+        const finalClientName = result.client_name || '';
+        // Keep the embedded registry consistent so every row's Site autocomplete,
+        // the Location/Site filter and the Add-Machine modal pick up the new
+        // pair without a page reload.
+        if (finalClientId && !PROJECT_CLIENTS.some(c => c.id === finalClientId)) {
+            PROJECT_CLIENTS.push({ id: finalClientId, name: finalClientName });
         }
+        if (siteId && !PROJECT_SITES.some(s => s.id === siteId)) {
+            PROJECT_SITES.push({ id: siteId, name: createdSite, client_id: finalClientId });
+        }
+        // Make the new site selectable from the Location/Site filter too.
+        if (typeof SHARED_SITE_NAMES !== 'undefined' && createdSite &&
+            !SHARED_SITE_NAMES.some(s => (s || '').toLowerCase() === createdSite.toLowerCase())) {
+            SHARED_SITE_NAMES.push(createdSite);
+        }
+        if (typeof updateLocSiteDropdown === 'function') {
+            try { updateLocSiteDropdown(); } catch (_) {}
+        }
+        // Select it in the row that opened the modal, if any.
         if (_addCsTargetWrap) {
             const input = _addCsTargetWrap.querySelector('.ac-input');
             const cH    = _addCsTargetWrap.querySelector('.row-client-id');
             const sH    = _addCsTargetWrap.querySelector('.row-site-id');
-            const label = `${clientName} / ${siteName}`;
-            input.value = label;
-            if (cH) cH.value = String(clientId);
-            if (sH) sH.value = String(siteId);
-            // Also refresh the embedded Projects registry so the Add-Machine
-            // modal's site dropdown picks up the new pair immediately.
-            if (!PROJECT_CLIENTS.some(c => c.id === clientId)) {
-                PROJECT_CLIENTS.push({ id: clientId, name: clientName });
-            }
-            if (!PROJECT_SITES.some(s => s.id === siteId)) {
-                PROJECT_SITES.push({ id: siteId, name: siteName, client_id: clientId });
-            }
+            const label = finalClientName
+                ? `${createdSite} (${finalClientName})`
+                : createdSite;
+            if (input) input.value = label;
+            if (cH) cH.value = finalClientId ? String(finalClientId) : '';
+            if (sH) sH.value = siteId ? String(siteId) : '';
+            const tr = input ? input.closest('tr') : null;
+            if (tr && typeof _clearSiteWarning === 'function') _clearSiteWarning(tr);
         }
         closeAddClientSiteModal();
-        showAlert('attAlert', `Client/Site "${clientName} / ${siteName}" ready.`, 'success');
+        let msg;
+        if (result.existed && result.inactive) {
+            msg = result.message || `Site "${createdSite}" exists but is inactive. Reactivate it in Projects.`;
+            showAlert('attAlert', msg, 'warning');
+        } else if (result.existed) {
+            msg = result.message || `Site "${createdSite}" already existed — selected it.`;
+            showAlert('attAlert', msg, 'info');
+        } else {
+            msg = finalClientName
+                ? `Site "${createdSite}" added under "${finalClientName}".`
+                : `Site "${createdSite}" added.`;
+            showAlert('attAlert', msg, 'success');
+        }
     } catch (e) {
         showErr('Network error.');
     } finally {

@@ -982,6 +982,12 @@ def move_site(request, site_id):
     Both source and target are tenant-scoped by admin_id. The site's
     machines follow implicitly because MachineLocation.site is unchanged
     — only the Client above the Site is swapped.
+
+    Existing AttendanceRecord rows that reference this site via
+    `site_ref` are updated to point at the new client too, so the
+    Attendance Register does not keep showing the old client. Only
+    AttendanceRecord.client is rewritten; .update() bypasses signals
+    so attendance/signals.py does not re-run salary or finance logic.
     """
     try:
         data      = json.loads(request.body or b'{}')
@@ -1005,12 +1011,155 @@ def move_site(request, site_id):
                 'success': True, 'changed': False,
                 'site_id': site.pk, 'client_id': target.pk,
             })
-        site.client = target
-        site.save(update_fields=['client', 'updated_at'])
+        with transaction.atomic():
+            site.client = target
+            site.save(update_fields=['client', 'updated_at'])
+            # Sync attendance's cached client FK. UX-only field; signals
+            # stay untouched because .update() bypasses them.
+            from attendance.models import AttendanceRecord
+            AttendanceRecord.objects.filter(
+                admin_id=admin_id, site_ref_id=site.pk,
+            ).update(client=target)
         return JsonResponse({
             'success': True, 'changed': True,
             'site_id': site.pk, 'client_id': target.pk,
         })
+    except Exception as e:
+        return JsonResponse({'success': False, 'error': str(e)}, status=400)
+
+
+# ── Add New Site (from Attendance Register) ────────────────────────────────
+
+UNKNOWN_CLIENT_NAME = 'UNKNOWN CLIENT'
+
+
+@admin_required
+@require_POST
+def add_client_site(request):
+    """AJAX: atomic "Add New Site" for the Attendance Register.
+
+    Payload: {"site_name": "...", "client_name": "" | "..."}
+
+    Rules:
+      * site_name is required; trimmed; unique per tenant (case-insensitive).
+      * client_name is optional; blank → the tenant's UNKNOWN CLIENT
+        (created once, reactivated if inactive). Never renames or touches
+        the GENERAL client used by Income/Expense.
+      * Existing client (case-insensitive) is reused; reactivated if
+        inactive.
+      * If a site with that name already exists for this tenant: returned
+        as-is with its current client. NEVER moved. If inactive,
+        `inactive: true` is set so the UI can warn clearly.
+      * Everything runs in ONE transaction so a failure leaves nothing
+        half-created. The LocationSite registry row is created too
+        (same path as finance.services.site_cards.ensure_site) so the
+        legacy Salary / Employee dropdowns pick it up without any
+        follow-up save.
+    """
+    try:
+        data        = json.loads(request.body or b'{}')
+        admin_id    = get_admin_id(request.user)
+        site_name   = (data.get('site_name')   or '').strip()
+        client_name = (data.get('client_name') or '').strip()
+        if not site_name:
+            return JsonResponse(
+                {'success': False, 'error': 'Site name is required.'}, status=400,
+            )
+
+        with transaction.atomic():
+            # 1) Site exists? Reuse without moving it.
+            existing = (
+                Site.objects
+                .filter(admin_id=admin_id, name__iexact=site_name)
+                .select_related('client')
+                .first()
+            )
+            if existing:
+                return JsonResponse({
+                    'success':   True,
+                    'created':   False,
+                    'existed':   True,
+                    'inactive':  (not existing.is_active),
+                    'site_id':   existing.pk,
+                    'site_name': existing.name,
+                    'client_id':   existing.client_id,
+                    'client_name': existing.client.name if existing.client_id else '',
+                    'message':   (
+                        f'Site "{existing.name}" is inactive. Reactivate it in '
+                        f'Projects before using it.'
+                        if not existing.is_active else
+                        f'Site "{existing.name}" already exists under '
+                        f'"{existing.client.name if existing.client_id else "—"}".'
+                    ),
+                })
+
+            # 2) Resolve (or create) the client. Blank → UNKNOWN CLIENT.
+            target_client_name = client_name or UNKNOWN_CLIENT_NAME
+            client = (
+                ProjectClient.objects
+                .filter(admin_id=admin_id, name__iexact=target_client_name)
+                .first()
+            )
+            if client is None:
+                client = ProjectClient.objects.create(
+                    admin_id=admin_id, name=target_client_name, is_active=True,
+                )
+                client_created = True
+            else:
+                client_created = False
+                if not client.is_active:
+                    client.is_active = True
+                    client.save(update_fields=['is_active', 'updated_at'])
+
+            # 3) Create the site under that client.
+            site = Site.objects.create(
+                admin_id=admin_id, name=site_name, client=client, is_active=True,
+            )
+
+            # 4) Register in branches.LocationSite so the shared site
+            #    selectors (Income, Expense, Salary) pick it up. Same
+            #    idempotent path ensure_site uses.
+            if not LocationSite.objects.filter(
+                admin_id=admin_id, name__iexact=site.name,
+            ).exists():
+                LocationSite.objects.create(
+                    admin_id=admin_id, name=site.name, created_by=request.user,
+                )
+
+        return JsonResponse({
+            'success':      True,
+            'created':      True,
+            'existed':      False,
+            'inactive':     False,
+            'site_id':      site.pk,
+            'site_name':    site.name,
+            'client_id':    client.pk,
+            'client_name':  client.name,
+            'client_created': client_created,
+        })
+    except IntegrityError:
+        # Lost a race against a concurrent create — refetch and return it.
+        existing = (
+            Site.objects
+            .filter(admin_id=admin_id, name__iexact=site_name)
+            .select_related('client')
+            .first()
+        )
+        if existing:
+            return JsonResponse({
+                'success':   True,
+                'created':   False,
+                'existed':   True,
+                'inactive':  (not existing.is_active),
+                'site_id':   existing.pk,
+                'site_name': existing.name,
+                'client_id':   existing.client_id,
+                'client_name': existing.client.name if existing.client_id else '',
+            })
+        return JsonResponse(
+            {'success': False, 'error': 'Could not create site. Please retry.'},
+            status=400,
+        )
     except Exception as e:
         return JsonResponse({'success': False, 'error': str(e)}, status=400)
 
