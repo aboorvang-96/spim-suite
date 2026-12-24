@@ -789,6 +789,119 @@ def work_log_upsert(request):
         return JsonResponse({'success': False, 'error': str(e)})
 
 
+def _upsert_one_worklog(row_data, admin_id, user):
+    """Shared upsert logic for a single WorkLog row.
+
+    Returns the saved WorkLog instance.  Raises ValueError on
+    validation / lock errors, Http404 on missing machine.
+    """
+    date_str    = (row_data.get('date') or '').strip()
+    location_id = row_data.get('location_id') or None
+
+    if not date_str:
+        raise ValueError('Date is required.')
+
+    entry_date = date_type.fromisoformat(date_str)
+    if entry_date > date_type.today():
+        raise ValueError('Future dates are not allowed.')
+
+    location = None
+    if location_id:
+        location = get_object_or_404(
+            MachineLocation.objects.select_related('site'),
+            pk=location_id, admin_id=admin_id,
+        )
+
+    site_raw = (row_data.get('site') or '').strip()
+    if site_raw:
+        site = site_raw
+    elif location and location.site_id:
+        site = location.site.name
+    else:
+        site = ''
+
+    work_details = (row_data.get('work_details') or '').strip()
+    tmp          = int(row_data.get('tmp') or 0)
+    remarks      = (row_data.get('remarks') or '').strip()
+    employee_ids = row_data.get('employee_ids') or []
+
+    if tmp > 0 and len(employee_ids) > tmp:
+        raise ValueError(
+            f'Employee count ({len(employee_ids)}) exceeds TMP limit ({tmp}).'
+        )
+
+    existing = WorkLog.objects.filter(
+        admin_id=admin_id, date=date_str, location=location,
+    ).only('id', 'locked').first()
+    if existing and getattr(existing, 'locked', False):
+        raise ValueError('Entry is locked. Unlock to edit.')
+
+    log, _created = WorkLog.objects.update_or_create(
+        admin_id=admin_id,
+        date=date_str,
+        location=location,
+        defaults={
+            'site':         site,
+            'work_details': work_details,
+            'tmp':          tmp,
+            'remarks':      remarks,
+            'created_by':   user,
+            'locked':       True,
+        },
+    )
+
+    if employee_ids:
+        emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id)
+        log.employees.set(emps)
+    else:
+        log.employees.clear()
+
+    bump_work_detail_suggestion(admin_id, work_details, user)
+    return log
+
+
+@login_required
+@require_POST
+def work_log_bulk_upsert(request):
+    """AJAX: save multiple WorkLog rows in one request (per-row atomic)."""
+    try:
+        data     = json.loads(request.body)
+        rows     = data.get('rows') or []
+        admin_id = get_admin_id(request.user)
+
+        if not rows:
+            return JsonResponse({'saved': 0, 'failures': []})
+
+        saved    = 0
+        failures = []
+
+        for row_data in rows:
+            loc_id   = row_data.get('location_id')
+            loc_name = row_data.get('location_name', '')
+            try:
+                _upsert_one_worklog(row_data, admin_id, request.user)
+                saved += 1
+            except Exception as exc:
+                if not loc_name and loc_id:
+                    try:
+                        loc_name = MachineLocation.objects.values_list(
+                            'name', flat=True,
+                        ).get(pk=loc_id, admin_id=admin_id)
+                    except MachineLocation.DoesNotExist:
+                        loc_name = f'Machine #{loc_id}'
+                failures.append({
+                    'location_id':   loc_id,
+                    'location_name': loc_name or f'Machine #{loc_id}',
+                    'reason':        str(exc),
+                })
+
+        return JsonResponse({'saved': saved, 'failures': failures})
+    except Exception as e:
+        return JsonResponse(
+            {'saved': 0, 'failures': [], 'error': str(e)}, status=400,
+        )
+
+
 @login_required
 @require_POST
 def work_log_unlock(request, pk):

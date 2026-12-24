@@ -737,6 +737,10 @@ let showAllMachines     = false;
 let attendanceCount     = 0;   // raw attendance row count for the date
 let summaryRows  = [];
 let activeTab    = 'log';
+// Tracks machine rows the user has edited (typed into work_details, remarks,
+// changed TMP, or toggled employees).  saveSelected() uses this so the user
+// doesn't need to manually tick each checkbox before bulk-saving.
+const dirtyRows  = new Set();
 // Django context injects today_ist_iso (Asia/Kolkata). Prefer that over
 // new Date().toISOString() — the latter is UTC and flips a day between
 // 00:00 and 05:30 IST, wrongly rejecting same-day IST entries.
@@ -1139,7 +1143,7 @@ function renderMachineRow(m, dateVal, siteId) {
             <div class="wd-ac-wrap" id="wd-wrap-${m.id}">
                 <input type="text" class="wd-ac-input" id="wd-${m.id}"
                     value="${escAttr(workDet)}" placeholder="Type work details…" autocomplete="off"
-                    oninput="onWdInput(${m.id})"
+                    oninput="dirtyRows.add(${m.id});onWdInput(${m.id})"
                     onfocus="onWdInput(${m.id})"
                     onkeydown="onWdKey(event,${m.id})"
                     ${dis}>
@@ -1149,14 +1153,14 @@ function renderMachineRow(m, dateVal, siteId) {
         <td>
             <input type="number" class="wl-input" id="tmp-${m.id}" value="${tmp}" min="0"
                 style="width:62px;text-align:center;"
-                onchange="onTmpChange(${m.id})" ${dis}>
+                onchange="dirtyRows.add(${m.id});onTmpChange(${m.id})" ${dis}>
         </td>
         <td>
             ${buildEmpDropdown(m.id, empIds, tmp)}
         </td>
         <td>
             <input type="text" class="wl-input" id="rmk-${m.id}"
-                value="${escAttr(remarks)}" placeholder="Remarks…" ${dis}>
+                value="${escAttr(remarks)}" placeholder="Remarks…" oninput="dirtyRows.add(${m.id})" ${dis}>
         </td>
         <td style="text-align:right;white-space:nowrap;">
             ${actionsCells}
@@ -1825,8 +1829,20 @@ async function saveRow(locId) {
             row.dataset.logId = result.id;
             row.classList.add('row-saved');
             showToast('Saved.');
-            // Refresh to get updated Del button
-            loadLogForDate();
+            dirtyRows.delete(locId);
+            // Snapshot other rows' unsaved typing so the refresh doesn't wipe it.
+            const keep = [...dirtyRows].map(id => {
+                const w = document.getElementById(`wd-${id}`), k = document.getElementById(`rmk-${id}`), t = document.getElementById(`tmp-${id}`);
+                return w ? { id, wd: w.value, rmk: k.value, tmp: t.value } : null;
+            }).filter(Boolean);
+            await loadLogForDate();
+            keep.forEach(s => {
+                const w = document.getElementById(`wd-${s.id}`);
+                if (!w || w.disabled) return;
+                w.value = s.wd;
+                document.getElementById(`rmk-${s.id}`).value = s.rmk;
+                document.getElementById(`tmp-${s.id}`).value = s.tmp;
+            });
         } else {
             showToast(result.error || 'Save failed.', 'error');
         }
@@ -1858,54 +1874,91 @@ async function deleteRow(locId, logId) {
 
 // ── Save all selected rows ─────────────────────────────────────────────────
 async function saveSelected() {
-    const checked = [...document.querySelectorAll('.row-chk:checked')]
-        // Visible rows only: a hidden row stays checked in the DOM when its
-        // ancestor is collapsed, but saving it would reach outside what the
-        // user is looking at.
-        .filter(c => { const r = c.closest('tr'); return r && r.offsetParent !== null; });
-    if (!checked.length) { showToast('Select at least one row.', 'error'); return; }
+    // Candidate rows: visible, enabled (not locked), and either ticked, edited,
+    // or an unsaved row that has content typed into it.
+    const rows = [];
+    const clientFailures = [];
+    document.querySelectorAll('tr[data-loc-id]').forEach(tr => {
+        if (tr.offsetParent === null) return;
+        const locId = parseInt(tr.dataset.locId);
+        const wdEl  = document.getElementById(`wd-${locId}`);
+        if (!wdEl || wdEl.disabled) return;
+        const chk   = tr.querySelector('.row-chk');
+        const wd    = wdEl.value.trim();
+        const rmk   = document.getElementById(`rmk-${locId}`).value.trim();
+        const isNew = !tr.dataset.logId;
+        const wanted = (chk && chk.checked) || dirtyRows.has(locId) || (isNew && (wd || rmk));
+        if (!wanted) return;
 
-    const msg = document.getElementById('wl-status-msg');
-    msg.textContent = `Saving ${checked.length} row(s)…`;
-
-    let done = 0, errors = 0;
-    for (const chk of checked) {
-        const locId = parseInt(chk.dataset.locId);
-        const date  = document.getElementById(`date-${locId}`).value;
-        if (!date || date > TODAY_ISO) { errors++; continue; }
-
+        const name   = (tr.querySelector('.loc-chip') || {}).textContent || `Machine ${locId}`;
+        const date   = document.getElementById(`date-${locId}`).value;
         const empIds = getSelectedEmpIds(locId).map(Number);
         const tmpVal = parseInt(document.getElementById(`tmp-${locId}`).value) || 0;
+        if (!date || date > TODAY_ISO) { clientFailures.push({ location_id: locId, location_name: name, reason: 'Invalid date.' }); return; }
+        if (tmpVal > 0 && empIds.length > tmpVal) { clientFailures.push({ location_id: locId, location_name: name, reason: `Max ${tmpVal} employee(s) (TMP limit).` }); return; }
 
-        // Skip rows exceeding TMP limit
-        if (tmpVal > 0 && empIds.length > tmpVal) { errors++; continue; }
+        rows.push({
+            location_id:   locId,
+            location_name: name,
+            date:          date,
+            work_details:  wd,
+            tmp:           tmpVal,
+            employee_ids:  empIds,
+            remarks:       rmk,
+        });
+    });
 
-        // No `site` in payload — server derives it from Machine.site.name.
-        const payload = {
-            date:         date,
-            location_id:  locId,
-            work_details: document.getElementById(`wd-${locId}`).value.trim(),
-            tmp:          tmpVal,
-            employee_ids: empIds,
-            remarks:      document.getElementById(`rmk-${locId}`).value.trim(),
-        };
+    if (!rows.length && !clientFailures.length) { showToast('Nothing to save — edit or tick a row first.', 'error'); return; }
 
+    const msg = document.getElementById('wl-status-msg');
+    msg.textContent = `Saving ${rows.length} row(s)…`;
+
+    let saved = 0;
+    let failures = clientFailures.slice();
+    let netFail = false;
+    if (rows.length) {
         try {
-            const res = await fetch(`{% url 'projects:work_log_upsert' %}`, {
+            const res = await fetch(`{% url 'projects:work_log_bulk_upsert' %}`, {
                 method:  'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrf(), 'X-Requested-With': 'XMLHttpRequest' },
-                body:    JSON.stringify(payload),
+                body:    JSON.stringify({ rows }),
             });
             const r = await res.json();
-            if (r.success) done++;
-            else errors++;
-        } catch { errors++; }
+            saved = r.saved || 0;
+            failures = failures.concat(r.failures || []);
+            if (r.error) { failures.push({ location_name: '', reason: r.error }); }
+        } catch (e) { netFail = true; }
+    }
+    msg.textContent = '';
+
+    if (netFail) { showToast('Network error — nothing was reloaded, your typed rows are kept.', 'error'); return; }
+
+    const failedIds = new Set(failures.map(f => Number(f.location_id)));
+    if (failures.length) {
+        const list = failures.map(f => `${f.location_name || 'Row'}: ${f.reason}`).join(' | ');
+        showToast(`${saved} saved, ${failures.length} failed — ${list}`, 'error');
+    } else {
+        showToast(`${saved} saved.`, 'success');
     }
 
-    msg.textContent = '';
-    showToast(errors ? `${done} saved, ${errors} failed.` : `${done} row(s) saved.`, errors ? 'error' : 'success');
+    // Keep failed rows' typed data (still dirty); clear saved rows.
+    rows.forEach(r => {
+        if (!failedIds.has(r.location_id)) {
+            dirtyRows.delete(r.location_id);
+            const tr = document.getElementById(`row-m${r.location_id}`);
+            if (tr) tr.classList.add('row-saved');
+        }
+    });
     document.getElementById('chk-all').checked = false;
-    loadLogForDate();
+
+    if (!failures.length) {
+        loadLogForDate();
+    } else {
+        // Reload would wipe the failed rows' unsaved input; just uncheck saved ones.
+        document.querySelectorAll('.row-chk').forEach(c => {
+            if (!failedIds.has(parseInt(c.dataset.locId))) c.checked = false;
+        });
+    }
 }
 
 // ── Select all checkbox ────────────────────────────────────────────────────

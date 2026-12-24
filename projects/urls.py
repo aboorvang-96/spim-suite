@@ -14,6 +14,7 @@ urlpatterns = [
     path('log/',                        views.work_log_dashboard,  name='work_log'),
     path('log/add/',                    views.work_log_add,        name='work_log_add'),
     path('log/upsert/',                 views.work_log_upsert,     name='work_log_upsert'),
+    path('log/bulk-upsert/',             views.work_log_bulk_upsert, name='work_log_bulk_upsert'),
     path('log/<int:pk>/edit/',          views.work_log_edit,       name='work_log_edit'),
     path('log/<int:pk>/delete/',        views.work_log_delete,     name='work_log_delete'),
     path('log/<int:pk>/summary-delete/', views.work_log_summary_delete, name='work_log_summary_delete'),
