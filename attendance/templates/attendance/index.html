@@ -728,7 +728,7 @@
                     <input type="text" id="editMachineName" class="form-input w-full ac-input"
                         placeholder="Machine…" autocomplete="off"
                         oninput="onMachineInput(this)"
-                        onfocus="onMachineInput(this)"
+                        onfocus="onMachineInput(this, true)"
                         onkeydown="onAcKey(event, this)"
                         onblur="onAcBlur(this)">
                     <input type="hidden" id="editMachineId" class="row-machine-id" value="">
@@ -966,13 +966,16 @@ function showSaveError(id, msg) {
 }
 
 function describeSaveFailures(result, records) {
+    const e = (typeof escHtml === 'function') ? escHtml : function(x) { return String(x); };
     if (result.error) {
-        return 'Not saved — ' + result.error + '. Nothing was written to the database; please retry.';
+        return 'Not saved — ' + e(result.error) + '. Nothing was written to the database; please retry.';
     }
+    if (!result.failures.length) return '';
     const lines = result.failures.map(function(f) {
         const rec = records[f.rowIndex] || {};
-        return (f.employeeId || rec.empId || ('row ' + (f.rowIndex + 1)))
-            + (rec.date ? ' (' + rec.date + ')' : '') + ' — ' + (f.error || 'save failed');
+        const who = (f.employeeId || rec.empId || ('row ' + (f.rowIndex + 1)))
+            + ((f.employeeName || rec.empName) ? ' / ' + (f.employeeName || rec.empName) : '');
+        return e(who) + (rec.date ? ' (' + e(rec.date) + ')' : '') + ' — ' + e(f.error || 'save failed');
     });
     return result.failures.length + ' record(s) NOT saved: ' + lines.join('; ');
 }
@@ -1395,7 +1398,7 @@ function loadBulkAttendanceTable() {
                     <input type="text" class="row-clientsite form-input ac-input"
                         placeholder="Site…" autocomplete="off"
                         oninput="onClientSiteInput(this)"
-                        onfocus="onClientSiteInput(this)"
+                        onfocus="onClientSiteInput(this, true)"
                         onkeydown="onAcKey(event, this)"
                         onblur="onClientSiteBlur(this)">
                     <input type="hidden" class="row-client-id" value="">
@@ -1409,7 +1412,7 @@ function loadBulkAttendanceTable() {
                     <input type="text" class="row-machine form-input ac-input"
                         placeholder="Machine…" autocomplete="off"
                         oninput="onMachineInput(this)"
-                        onfocus="onMachineInput(this)"
+                        onfocus="onMachineInput(this, true)"
                         onkeydown="onAcKey(event, this)"
                         onblur="onAcBlur(this)">
                     <input type="hidden" class="row-machine-id" value="">
@@ -1545,6 +1548,59 @@ function _acHidePanel(input) {
     if (_acActiveInput === input) { _acActiveInput = null; _acActiveIndex = -1; }
 }
 
+/* ── Bulk-row helpers (2026-12 save-reliability fix) ─────────────────────── */
+// Collapse runs of whitespace and trim: "D   314 " → "D 314".
+function _normName(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+
+// Inline per-row error under the employee chip. Cleared on edit / successful save.
+function _setRowError(tr, msg) {
+    if (!tr) return;
+    let el = tr.querySelector('.row-save-error');
+    if (!el) {
+        const cell = tr.querySelector('td:nth-child(2)');
+        if (!cell) return;
+        el = document.createElement('div');
+        el.className = 'row-save-error';
+        el.style.cssText = 'margin-top:4px;padding:.3rem .5rem;background:#fef2f2;border:1px solid #fecaca;border-radius:4px;font-size:.68rem;color:#b91c1c;max-width:260px;white-space:normal;';
+        cell.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.display = 'block';
+}
+function _clearRowError(tr) {
+    if (!tr) return;
+    const el = tr.querySelector('.row-save-error');
+    if (el) { el.textContent = ''; el.style.display = 'none'; }
+}
+
+// Editing a row ticks it so "Save Selected" includes it. Only called from
+// real user edits (input/change events and explicit picks) — loading data
+// writes values programmatically and never ticks.
+function _tickRow(tr) {
+    if (!tr) return;
+    const chk = tr.querySelector('.rowCheck');
+    if (chk && !chk.disabled && !chk.checked) {
+        chk.checked = true;
+        updateSelectedCount();
+    }
+}
+document.addEventListener('DOMContentLoaded', function () {
+    const body = document.getElementById('bulkAttBody');
+    if (!body) return;
+    ['input', 'change'].forEach(function (ev) {
+        body.addEventListener(ev, function (e) {
+            const t = e.target;
+            if (!t || !t.matches || !t.matches('.row-clientsite, .row-machine, .row-status, .row-remarks')) return;
+            _tickRow(t.closest('tr'));
+        });
+    });
+});
+
+// In-flight "+ Add machine" requests — Save waits for these so it never
+// reads a row whose new machine id has not landed yet.
+const _pendingMachineCreates = new Set();
+let _bulkSaveBusy = false;
+
 function onAcBlur(input) {
     // Delay so a mousedown on a panel item wins the race against blur.
     setTimeout(() => _acHidePanel(input), 180);
@@ -1580,12 +1636,18 @@ function onAcKey(e, input) {
        (Flow 2). Picking a machine that doesn't match an already-set
        Client/Site triggers a small inline confirmation.
 */
-function onMachineInput(input) {
+function onMachineInput(input, fromFocus) {
     // Manual typing invalidates the previously chosen machine id until a
     // suggestion is picked again — prevents a stale id riding along with
-    // an edited name.
+    // an edited name. A plain FOCUS (fromFocus) only opens the suggestion
+    // list: it must NOT clear the id, otherwise merely clicking into a row
+    // that was loaded from the DB wiped its machine id and the text then
+    // looked "typed but not picked".
     const hidden = input.closest('.ac-wrap')?.querySelector('.row-machine-id');
-    if (hidden) hidden.value = '';
+    if (!fromFocus) {
+        if (hidden) hidden.value = '';
+        _clearRowError(input.closest('tr'));
+    }
     refreshMachineHint(input.closest('tr'));
 
     if (_acDebounce.has(input)) clearTimeout(_acDebounce.get(input));
@@ -1609,7 +1671,7 @@ function onMachineInput(input) {
             return `<div class="ac-item" onmousedown="pickMachine(this, ${meta})">${escHtml(it.name)}${it.site_label ? ` <span style="color:#94a3b8;font-size:.68rem;">— ${escHtml(it.site_label)}</span>` : ''}</div>`;
         }).join('');
 
-        const exact = items.some(it => it.name.toLowerCase() === q.toLowerCase());
+        const exact = items.some(it => _normName(it.name).toLowerCase() === _normName(q).toLowerCase());
         if (IS_ADMIN && q && !exact) {
             if (rowSiteId) {
                 // Site is already chosen → inline create under it, no modal.
@@ -1640,6 +1702,8 @@ function pickMachine(itemEl, id, name, siteId, clientId, siteLabel) {
         input.value = name;
         if (hidden) hidden.value = String(id);
         refreshMachineHint(tr);
+        _clearRowError(tr);
+        _tickRow(tr);
     };
     const fillClientSite = () => {
         if (rowCsInput)      rowCsInput.value      = siteLabel || '';
@@ -1696,10 +1760,20 @@ function _clearMachineSiteConflict(tr) {
     tr.querySelectorAll('.machine-conflict-banner').forEach(b => b.remove());
 }
 
-async function createMachineForRow(itemEl, name, siteId) {
+function createMachineForRow(itemEl, name, siteId) {
+    // Track the request so Save can wait for it (see saveBulkAttendance).
+    const p = _createMachineForRowImpl(itemEl, name, siteId);
+    _pendingMachineCreates.add(p);
+    p.finally(function () { _pendingMachineCreates.delete(p); });
+    return p;
+}
+
+async function _createMachineForRowImpl(itemEl, name, siteId) {
     const wrap  = itemEl.closest('.ac-wrap');
     const input = wrap.querySelector('.ac-input');
+    const tr    = input.closest('tr');
     _acHidePanel(input);
+    name = _normName(name);
     try {
         const res = await fetch('/projects/machines/add/', {
             method: 'POST',
@@ -1710,25 +1784,91 @@ async function createMachineForRow(itemEl, name, siteId) {
             },
             body: JSON.stringify({ name, site_id: siteId }),
         });
-        const result = await res.json();
-        // add_machine_location returns the existing id when a case-different
-        // name already exists — treat that as success and reuse the id.
-        const id = result.success ? result.id : (result.id || null);
-        if (id) {
+        let result;
+        try { result = await res.json(); }
+        catch (e) { result = { success: false, error: 'Server returned an unexpected response (HTTP ' + res.status + ').' }; }
+        // Only a SUCCESS response carries a machine that belongs to this
+        // site. A failure with an `id` means the name already exists under a
+        // DIFFERENT site (MachineLocation is unique per tenant by name) —
+        // that machine must NOT be linked to this row (it was before, which
+        // made the later save fail with a site mismatch). Show the reason.
+        if (result.success && result.id) {
+            const id = result.id;
             input.value  = result.name || name;
             const hidden = wrap.querySelector('.row-machine-id');
             if (hidden) hidden.value = String(id);
             if (!PROJECT_MACHINES.some(m => m.id === id)) {
                 PROJECT_MACHINES.push({ id: id, name: result.name || name, site_id: siteId });
             }
-            _clearMachineSiteConflict(input.closest('tr'));
-            refreshMachineHint(input.closest('tr'));
-            if (result.success) showAlert('attAlert', 'Machine "' + (result.name || name) + '" created.', 'success');
+            _clearMachineSiteConflict(tr);
+            _clearRowError(tr);
+            refreshMachineHint(tr);
+            _tickRow(tr);
+            showAlert('attAlert', 'Machine "' + (result.name || name) + '" ' + (result.created === false ? 'selected.' : 'created.'), 'success');
             return;
         }
-        showAlert('attAlert', result.error || 'Failed to create machine.', 'error');
+        const msg = result.error || 'Failed to create machine.';
+        _showMachineUnresolvedHint(tr, msg);
+        _setRowError(tr, msg);
+        showAlert('attAlert', msg, 'error');
     } catch (e) {
-        showAlert('attAlert', 'Network error.', 'error');
+        const msg = 'Network error while adding the machine. Try again.';
+        _showMachineUnresolvedHint(tr, msg);
+        showAlert('attAlert', msg, 'error');
+    }
+}
+
+/* On Save: a machine that was typed but not picked is matched against the
+   row's site (exact name, ignoring case and extra spaces) and linked
+   automatically. Resolves to '' when the row is fine, or to the reason the
+   machine still needs the user's attention. */
+async function _autoLinkTypedMachine(tr) {
+    const input  = tr.querySelector('.row-machine');
+    const hidden = tr.querySelector('.row-machine-id');
+    const name   = _normName(input ? input.value : '');
+    if (!name || parseInt(hidden ? hidden.value : '') > 0) return '';
+    const siteId    = parseInt(tr.querySelector('.row-site-id')?.value) || null;
+    const siteLabel = (tr.querySelector('.row-clientsite')?.value || '').trim();
+    const hdrs = { 'X-Requested-With': 'XMLHttpRequest' };
+    const look = async (withSite) => {
+        let url = '/attendance/machines/suggest/?exact=1&q=' + encodeURIComponent(name);
+        if (withSite && siteId) url += '&site_id=' + siteId;
+        const r = await fetch(url, { headers: hdrs });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+    };
+    try {
+        const hits = await look(true);
+        if (hits.length) {
+            const m = hits[0];
+            if (hidden) hidden.value = String(m.id);
+            input.value = m.name;
+            if (!siteId && m.site_id) {
+                const csIn = tr.querySelector('.row-clientsite');
+                const cH = tr.querySelector('.row-client-id');
+                const sH = tr.querySelector('.row-site-id');
+                if (csIn) csIn.value = m.site_label || '';
+                if (cH) cH.value = m.client_id ? String(m.client_id) : '';
+                if (sH) sH.value = String(m.site_id);
+                _clearSiteWarning(tr);
+            }
+            return '';
+        }
+        if (siteId) {
+            const elsewhere = await look(false);
+            if (elsewhere.length) {
+                const other = elsewhere[0].site_label || 'another site';
+                return 'Machine "' + name + '" already exists under ' + other
+                    + (siteLabel ? ', not ' + siteLabel : '')
+                    + '. A machine name can only belong to one site — change this row\'s site to ' + other
+                    + ' or use a different machine name.';
+            }
+        }
+        return 'Machine "' + name + '" is not saved'
+            + (siteLabel ? ' under ' + siteLabel : '')
+            + '. Pick one from the list, or open the machine box and click "+ Add" to create it.';
+    } catch (e) {
+        return 'Could not check machine "' + name + '" (' + (e && e.message ? e.message : 'network error') + '). Try again.';
     }
 }
 
@@ -1738,19 +1878,24 @@ async function createMachineForRow(itemEl, name, siteId) {
    is appended in brackets ("Yard A (Acme)") for those entries only. Free
    text that matches no saved site does NOT auto-create — a row-level
    warning is shown instead and saveBulkAttendance refuses to submit it. */
-function onClientSiteInput(input) {
+function onClientSiteInput(input, fromFocus) {
     // Typing invalidates the previously picked ids until a suggestion is
     // committed — matches the Machine autocomplete convention. Any stale
     // "site not saved" warning clears here and is re-raised on blur/save
-    // if the text still fails to resolve.
+    // if the text still fails to resolve. A plain FOCUS (fromFocus) only
+    // opens the list and keeps the ids — focusing a row loaded from the DB
+    // used to wipe its site ids and make the save clear/skip the site.
     const wrap = input.closest('.ac-wrap');
-    if (wrap) {
-        const cH = wrap.querySelector('.row-client-id');
-        const sH = wrap.querySelector('.row-site-id');
-        if (cH) cH.value = '';
-        if (sH) sH.value = '';
+    if (!fromFocus) {
+        if (wrap) {
+            const cH = wrap.querySelector('.row-client-id');
+            const sH = wrap.querySelector('.row-site-id');
+            if (cH) cH.value = '';
+            if (sH) sH.value = '';
+        }
+        _clearSiteWarning(input.closest('tr'));
+        _clearRowError(input.closest('tr'));
     }
-    _clearSiteWarning(input.closest('tr'));
     if (_acDebounce.has(input)) clearTimeout(_acDebounce.get(input));
     _acDebounce.set(input, setTimeout(async () => {
         const q = input.value.trim();
@@ -1796,6 +1941,8 @@ function pickClientSite(itemEl, clientId, siteId, label) {
     if (sH) sH.value = String(siteId);
     _acHidePanel(input);
     _clearSiteWarning(input.closest('tr'));
+    _clearRowError(input.closest('tr'));
+    _tickRow(input.closest('tr'));
 
     // If a machine is already picked and it doesn't match the new site,
     // clear it — user should reselect from the site's machine list. A
@@ -2100,8 +2247,16 @@ function _populateAmSiteDropdown() {
     document.getElementById('amCreateBtn').disabled = !html;
 }
 
-async function createMachineInline() {
-    const name   = document.getElementById('amName').value.trim();
+function createMachineInline() {
+    // Track the request so Save can wait for it.
+    const p = _createMachineInlineImpl();
+    _pendingMachineCreates.add(p);
+    p.finally(function () { _pendingMachineCreates.delete(p); });
+    return p;
+}
+
+async function _createMachineInlineImpl() {
+    const name   = _normName(document.getElementById('amName').value);
     const siteId = parseInt(document.getElementById('amSite').value) || null;
     if (!name)   { showAlert('attAlert', 'Machine name is required.', 'error'); return; }
     if (!siteId) { showAlert('attAlert', 'Site is required.', 'error'); return; }
@@ -2142,6 +2297,8 @@ async function createMachineInline() {
                         _clearSiteWarning(tr);
                     }
                     _clearMachineSiteConflict(tr);
+                    _clearRowError(tr);
+                    _tickRow(tr);
                 }
                 refreshMachineHint(tr);
             }
@@ -2187,10 +2344,14 @@ function toggleEditAttendanceMode() {
     applyAttendanceLocks();
 }
 
-function applyAttendanceLocks() {
+/* `onlyRows` (optional Set of <tr>): after a PARTIAL save, lock/hydrate just
+   the rows the server confirmed. Failed rows are left exactly as typed,
+   editable and ticked, so nothing the admin entered is overwritten. */
+function applyAttendanceLocks(onlyRows) {
     const attendance = loadAttendance();
     var rowDate = document.getElementById('attDate').value || '';
     document.querySelectorAll('#bulkAttBody tr').forEach(function(tr) {
+        if (onlyRows && !onlyRows.has(tr)) return;
         var empId   = tr.dataset.empId  || '';
         var empPk   = tr.dataset.empPk  || '';
         if (!rowDate) { unlockRow(tr); return; }
@@ -2229,7 +2390,7 @@ function applyAttendanceLocks() {
             if (sHidden) sHidden.value = existing.siteId   ? String(existing.siteId)   : '';
             _clearSiteWarning(tr);
         }
-        if (existing && !editAttendanceMode) {
+        if (existing && (!editAttendanceMode || (onlyRows && onlyRows.has(tr)))) {
             lockRow(tr, existing.status);
         } else {
             // Prefill the dropdown from the existing DB status BEFORE unlock.
@@ -2373,46 +2534,72 @@ function calculateHours(status) {
     return '0.00';
 }
 
-function saveBulkAttendance() {
+async function saveBulkAttendance() {
+    // One save at a time (double-click safe); stays busy until the server replies.
+    if (_bulkSaveBusy) return;
+    _bulkSaveBusy = true;
+    try {
+        await _saveBulkAttendanceImpl();
+    } catch (e) {
+        console.error('[Attendance] bulk save crashed', e);
+        const saveBtn = document.querySelector('button[onclick="saveBulkAttendance()"]');
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Selected'; }
+        showSaveError('attAlert', 'Not saved — unexpected error: ' + escHtml((e && e.message) || String(e)) + '. Your entries are still on screen; please retry.');
+    } finally {
+        _bulkSaveBusy = false;
+    }
+}
+
+async function _saveBulkAttendanceImpl() {
     // Optional-chain the .rowCheck lookup so full-width group-header rows
     // (which carry no checkbox) are skipped instead of throwing. Real data
     // rows always have a .rowCheck, so their selection behavior is unchanged.
     const rows = [...document.querySelectorAll('#bulkAttBody tr')].filter(tr => tr.querySelector('.rowCheck')?.checked);
-    if (rows.length === 0) { showAlert('attAlert', 'No rows selected to save', 'error'); return; }
+    if (rows.length === 0) { showAlert('attAlert', 'No rows selected to save. Editing a row ticks it automatically — or tick the rows you want to save.', 'error'); return; }
 
     // Per-row Date column removed — the top-of-page picker drives every save.
     const pageDate = document.getElementById('attDate').value || '';
     if (!pageDate) { showAlert('attAlert', 'Pick a date at the top of the page before saving.', 'error'); return; }
 
+    // A "+ Add machine" request may still be in flight: wait for its id to
+    // land in the row before reading the row.
+    if (_pendingMachineCreates.size) {
+        showAlert('attAlert', 'Finishing machine creation…', 'info');
+        await Promise.allSettled([..._pendingMachineCreates]);
+    }
+    rows.forEach(_clearRowError);
+
     // Guard: free text in the Site box that didn't resolve to a saved site
-    // must not silently drop; warn and bail so the admin fixes it.
-    var unresolvedSite = false;
-    var unresolvedMachine = false;
-    rows.forEach(function(tr) {
-        var label = (tr.querySelector('.row-clientsite')?.value || '').trim();
-        var sid   = parseInt(tr.querySelector('.row-site-id')?.value) || null;
+    // must not silently drop; flag the row and bail so the admin fixes it.
+    // A machine that was typed but not picked is first matched (exact name,
+    // ignoring case/extra spaces) against the row's site and linked
+    // automatically; only a real miss blocks the save, with a clear reason.
+    const blocked = [];   // [{tr, msg}]
+    for (const tr of rows) {
+        const label = (tr.querySelector('.row-clientsite')?.value || '').trim();
+        const sid   = parseInt(tr.querySelector('.row-site-id')?.value) || null;
         if (label && !sid) {
-            _showSiteWarning(tr, 'This site is not in Projects. Pick one from the list, or add it first.');
-            unresolvedSite = true;
-        } else {
-            _clearSiteWarning(tr);
+            const msg = 'This site is not in Projects. Pick one from the list, or add it first.';
+            _showSiteWarning(tr, msg);
+            _setRowError(tr, msg);
+            blocked.push({ tr, msg });
+            continue;
         }
-        // Typed but not picked: either the admin meant to add it (click "+
-        // Add") or it's a typo. Either way, never drop it silently — show
-        // a warning and block this row's save until it's resolved.
-        var mName = (tr.querySelector('.row-machine')?.value || '').trim();
-        var mId   = parseInt(tr.querySelector('.row-machine-id')?.value) || null;
-        if (mName && !mId) {
-            _showMachineUnresolvedHint(tr, 'This machine is not in Projects. Pick one from the list, or click "+ Add" to create it.');
-            unresolvedMachine = true;
+        _clearSiteWarning(tr);
+        const mMsg = await _autoLinkTypedMachine(tr);
+        if (mMsg) {
+            _showMachineUnresolvedHint(tr, mMsg);
+            _setRowError(tr, mMsg);
+            blocked.push({ tr, msg: mMsg });
         } else {
             _clearMachineSiteConflict(tr);
         }
-    });
-    if (unresolvedSite || unresolvedMachine) {
-        showAlert('attAlert',
-            'One or more rows have a site or machine that is not saved in Projects. Fix them and try again.',
-            'error');
+    }
+    if (blocked.length) {
+        const lines = blocked.map(b =>
+            escHtml((b.tr.dataset.empId || '') + ' / ' + (b.tr.dataset.empName || '')) + ' — ' + escHtml(b.msg));
+        showSaveError('attAlert',
+            'Not saved — ' + blocked.length + ' row(s) need fixing (nothing was written): ' + lines.join('; '));
         return;
     }
 
@@ -2467,17 +2654,25 @@ function saveBulkAttendance() {
        from the payload so the backend's "presence = authoritative" rule
        leaves any existing work_details on the record untouched. */
     var serverRecords = [];
+    var serverTrs = [];      // serverTrs[i] is the <tr> behind serverRecords[i]
+    var skippedTrs = [];     // ticked rows with no status
     rows.forEach(tr => {
         var d = pageDate;
         var s = tr.querySelector('.row-status').value;
-        if (!d || !s) return;
+        if (!d || !s) {
+            _setRowError(tr, 'Status is missing — pick a status, then save again.');
+            skippedTrs.push(tr);
+            return;
+        }
         var csLabel = (tr.querySelector('.row-clientsite')?.value || '').trim();
         var cId     = parseInt(tr.querySelector('.row-client-id')?.value) || null;
         var sId     = parseInt(tr.querySelector('.row-site-id')?.value)   || null;
         var siteOut = csLabel ? csLabel.replace(/\s*\([^)]*\)\s*$/, '').trim() : '';
         var mId   = parseInt(tr.querySelector('.row-machine-id')?.value) || null;
+        serverTrs.push(tr);
         serverRecords.push({
             empId:       tr.dataset.empId,
+            empName:     tr.dataset.empName || '',   // display only; server ignores it
             pk:          tr.dataset.empPk || '',
             date:        d,
             status:      s,
@@ -2491,17 +2686,15 @@ function saveBulkAttendance() {
     // Warn when the client-side !status / !date filter dropped every selected
     // row (e.g. admin ticked a row in edit mode but never picked a status). Was
     // silent before, so the UX read "0 saved" without explaining why.
-    var checkedRowCount = rows.length;
-    if (checkedRowCount > 0 && serverRecords.length < checkedRowCount) {
-        var dropped = checkedRowCount - serverRecords.length;
-        showAlert(
-            'attAlert',
-            dropped + ' selected row(s) skipped — status is missing. '
-                + 'Pick a status from the dropdown and try again.',
-            'error'
-        );
+    var skippedText = skippedTrs.length
+        ? skippedTrs.length + ' selected row(s) NOT saved (status missing): '
+            + skippedTrs.map(function(t) { return escHtml((t.dataset.empId || '') + ' / ' + (t.dataset.empName || '')); }).join(', ')
+            + '. Pick a status and save again.'
+        : '';
+    if (serverRecords.length === 0) {
+        showSaveError('attAlert', skippedText || 'Nothing to save.');
+        return;
     }
-    if (serverRecords.length === 0) return;
 
     // Regression guard: attendance must never appear marked unless the DB
     // confirmed the save — see Nov 2026 recurrence. Previously this function
@@ -2513,7 +2706,7 @@ function saveBulkAttendance() {
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
     showAlert('attAlert', 'Saving ' + serverRecords.length + ' record(s)…', 'info');
 
-    syncRecordsToServer(serverRecords).then(function(result) {
+    return syncRecordsToServer(serverRecords).then(function(result) {
         if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = prevLabel; }
 
         // Commit ONLY server-confirmed rows to the local cache.
@@ -2529,27 +2722,48 @@ function saveBulkAttendance() {
         localStorage.setItem(ATTENDANCE_KEY, JSON.stringify(attendance));
 
         const savedCount = result.savedRows.size;
-        if (result.error || result.failures.length) {
+        const savedTrs = new Set();
+        result.savedRows.forEach(function(i) { if (serverTrs[i]) savedTrs.add(serverTrs[i]); });
+
+        // Flag every failed row on screen with its real reason. Failed rows
+        // keep what was typed and stay ticked.
+        if (result.error) {
+            serverTrs.forEach(function(tr) { _setRowError(tr, 'Not saved — ' + result.error); });
+        } else {
+            result.failures.forEach(function(f) {
+                const tr = serverTrs[f.rowIndex];
+                if (tr) _setRowError(tr, f.error || 'save failed');
+            });
+        }
+        savedTrs.forEach(_clearRowError);
+
+        const hasProblem = !!(result.error || result.failures.length || skippedTrs.length);
+        if (hasProblem) {
             showSaveError('attAlert',
                 (savedCount ? savedCount + ' record(s) saved. ' : '')
-                + describeSaveFailures(result, serverRecords));
+                + describeSaveFailures(result, serverRecords)
+                + (skippedText ? ' ' + skippedText : ''));
         } else {
             showAlert('attAlert', 'Saved ' + savedCount + ' record(s) successfully', 'success');
         }
 
-        // Confirmed rows lock (applyAttendanceLocks reads the cache);
-        // failed rows stay editable and selected so HR can retry.
-        if (savedCount) {
-            editAttendanceMode = false;
-            _syncEditModeBtn();
+        if (!hasProblem) {
+            // Everything confirmed: lock all rows, leave edit mode, clear ticks.
+            if (savedCount) {
+                editAttendanceMode = false;
+                _syncEditModeBtn();
+            }
+            applyAttendanceLocks();
+            document.querySelectorAll('#bulkAttBody .rowCheck:not(:disabled)').forEach(function(c) { c.checked = false; });
+            ['selectAllChk','headerCheck'].forEach(function(id) {
+                var e = document.getElementById(id); if (e) { e.checked = false; e.indeterminate = false; }
+            });
+        } else if (savedTrs.size) {
+            // Partial success: lock ONLY the confirmed rows. Failed rows are
+            // not re-hydrated from the cache, so their typed values survive,
+            // and edit mode stays on so they remain editable and ticked.
+            applyAttendanceLocks(savedTrs);
         }
-        applyAttendanceLocks();
-        document.querySelectorAll('#bulkAttBody .rowCheck:not(:disabled)').forEach(function(c) {
-            if (!(result.error || result.failures.length)) c.checked = false;
-        });
-        ['selectAllChk','headerCheck'].forEach(function(id) {
-            var e = document.getElementById(id); if (e) { e.checked = false; e.indeterminate = false; }
-        });
         updateSelectedCount();
     });
 }

@@ -350,10 +350,27 @@ def save_attendance(request):
         # a mismatching payload is rejected rather than silently repaired.
         if defaults.get('machine') and site_id \
                 and defaults['machine'].site_id != site_id:
+            _m = defaults['machine']
+            _m_site = (
+                Site.objects.filter(pk=_m.site_id).values_list('name', flat=True).first()
+                or 'another site'
+            )
+            _sel_site = (
+                site_obj.name if site_obj is not None else 'the selected site'
+            )
+            _log.warning(
+                "attendance.save_attendance machine/site mismatch emp=%s date=%s "
+                "admin_id=%s machine=%s(site=%s) selected_site=%s",
+                emp.pk, date_val, admin_id, _m.pk, _m.site_id, site_id,
+            )
             failures.append({
-                'rowIndex':   idx,
-                'employeeId': emp_id or '',
-                'error':      'Machine does not belong to the selected site.',
+                'rowIndex':     idx,
+                'employeeId':   emp_id or '',
+                'employeeName': emp.name,
+                'error': (
+                    f'Machine "{_m.name}" belongs to {_m_site}, not {_sel_site}. '
+                    f'Pick a machine under {_sel_site}, or change the site to {_m_site}.'
+                ),
             })
             continue
 
@@ -391,17 +408,31 @@ def save_attendance(request):
             # Model.save() raises this for future dates (and any other
             # clean() rule). Surface the joined message rather than the
             # repr so the UI shows a clean sentence.
+            _log.warning(
+                "attendance.save_attendance validation failed emp=%s (%s) "
+                "date=%s admin_id=%s: %s",
+                emp.pk, emp_id, date_val, admin_id, '; '.join(e.messages),
+            )
             failures.append({
-                'rowIndex':   idx,
-                'employeeId': emp_id or '',
-                'error':      '; '.join(e.messages),
+                'rowIndex':     idx,
+                'employeeId':   emp_id or '',
+                'employeeName': emp.name,
+                'error':        '; '.join(e.messages),
             })
             continue
         except Exception as e:
+            # Full traceback in the server log (Railway) with employee id
+            # and date; the UI gets the readable reason.
+            _log.exception(
+                "attendance.save_attendance row failed emp_pk=%s emp_id=%s "
+                "date=%s admin_id=%s",
+                emp.pk, emp_id, date_val, admin_id,
+            )
             failures.append({
-                'rowIndex':   idx,
-                'employeeId': emp_id or '',
-                'error':      str(e),
+                'rowIndex':     idx,
+                'employeeId':   emp_id or '',
+                'employeeName': emp.name,
+                'error':        str(e) or e.__class__.__name__,
             })
             continue
 
@@ -634,9 +665,18 @@ def machine_suggest(request):
         site_id = None
     if site_id:
         qs = qs.filter(site_id=site_id)
+    # Collapse runs of whitespace so "D  314" and "D 314" search the same.
+    q = ' '.join(q.split())
+    exact = (request.GET.get('exact') or '') == '1'
     if q:
         qs = qs.filter(name__icontains=q)
-    qs = qs.select_related('site', 'site__client').order_by('name')[:10]
+    qs = qs.select_related('site', 'site__client').order_by('name')
+    if exact and q:
+        # Exact (case-/extra-space-insensitive) name match, used by the
+        # Attendance page to auto-link a typed machine on Save.
+        qs = [m for m in qs if ' '.join((m.name or '').split()).lower() == q.lower()]
+    else:
+        qs = qs[:10]
 
     # Site label mirrors the Site autocomplete convention: bare site name,
     # or "name (Client)" when another saved site under this tenant shares
