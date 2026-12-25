@@ -663,7 +663,12 @@ def machine_suggest(request):
         site_id = int(request.GET.get('site_id') or 0) or None
     except (TypeError, ValueError):
         site_id = None
-    if site_id:
+    # A machine is identified by name + site, and a name may repeat across
+    # sites. By default `site_id` only means "list this site's machines
+    # first" — every site of the tenant is still searched. `only_site=1`
+    # restores the strict per-site filter (used to validate / auto-link).
+    only_site = (request.GET.get('only_site') or '') == '1'
+    if site_id and only_site:
         qs = qs.filter(site_id=site_id)
     # Collapse runs of whitespace so "D  314" and "D 314" search the same.
     q = ' '.join(q.split())
@@ -676,7 +681,11 @@ def machine_suggest(request):
         # Attendance page to auto-link a typed machine on Save.
         qs = [m for m in qs if ' '.join((m.name or '').split()).lower() == q.lower()]
     else:
-        qs = qs[:10]
+        qs = list(qs[:200])
+        if site_id:
+            # Row's own site first, then the rest (stable name order).
+            qs.sort(key=lambda m: (m.site_id != site_id,))
+        qs = qs[:15]
 
     # Site label mirrors the Site autocomplete convention: bare site name,
     # or "name (Client)" when another saved site under this tenant shares
@@ -703,6 +712,9 @@ def machine_suggest(request):
         'site_id':     m.site_id,
         'client_id':   m.site.client_id if m.site_id else None,
         'site_label':  _label(m),
+        # Display label: "MACHINE - SITE" (site names are unique per tenant,
+        # so this is unambiguous).
+        'label':       f'{m.name} - {_label(m)}' if m.site_id else m.name,
     } for m in qs]
     return JsonResponse(rows, safe=False)
 

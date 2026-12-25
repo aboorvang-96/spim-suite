@@ -790,7 +790,31 @@ def mobile_worklogs(request):
         except _DjValidationError as e:
             return JsonResponse({'success': False, 'error': '; '.join(e.messages)}, status=400)
 
-        machine = MachineLocation.objects.filter(admin_id=emp.admin_id, name=machine_no).first()
+        # A machine name may now repeat across sites. One match → use it.
+        # Several → prefer the one under the site the app sent (or the
+        # employee's own site); still ambiguous → treat as not found (same
+        # response as before) and log, never guess.
+        _cands = list(
+            MachineLocation.objects
+            .filter(admin_id=emp.admin_id, name=machine_no)
+            .select_related('site')
+        )
+        machine = _cands[0] if len(_cands) == 1 else None
+        if len(_cands) > 1:
+            _want = ' '.join(((data.get('site') or emp.site or '')).split()).lower()
+            _by_site = [
+                m for m in _cands
+                if _want and ' '.join((m.site.name or '').split()).lower() == _want
+            ]
+            if len(_by_site) == 1:
+                machine = _by_site[0]
+            else:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "mobile_worklogs: machine_no=%r is ambiguous (%d sites) for "
+                    "admin_id=%s emp=%s site=%r — not guessing",
+                    machine_no, len(_cands), emp.admin_id, emp.pk, _want,
+                )
         if not machine:
             return JsonResponse(
                 {'success': False, 'error': f'Machine "{machine_no}" not found for this tenant.'},

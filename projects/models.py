@@ -127,7 +127,10 @@ class MachineLocation(models.Model):
 
     class Meta:
         ordering        = ['name']
-        unique_together = (('admin_id', 'name'),)
+        # A machine is identified by name + site: the same name may exist
+        # under different sites of one tenant. (Case/space-insensitive
+        # same-site duplicates are blocked in the add/edit/move views.)
+        unique_together = (('admin_id', 'site', 'name'),)
 
     def __str__(self):
         return self.name

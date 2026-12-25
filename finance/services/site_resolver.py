@@ -52,12 +52,20 @@ class SiteResolver:
                     self._sites.setdefault(n.lower(), n)
             # OFFICE is the system fallback site for attendance with no site.
             self._sites.setdefault(OFFICE_SITE_NAME.lower(), OFFICE_SITE_NAME)
+            owners = defaultdict(set)   # lower machine name -> {lower site names}
             for mname, sname in (MachineLocation.objects.filter(admin_id=admin_id)
                                  .values_list('name', 'site__name')):
                 m, s = _norm(mname), _norm(sname)
                 if m and s and m.lower() not in self._sites:
+                    owners[m.lower()].add(s.lower())
                     self._machines.setdefault(m.lower(), self._sites.get(s.lower(), s))
                     self._site_machines[s.lower()].append(m)
+            # A machine name that exists under several sites says nothing
+            # about which site a bare label means: leave it unresolved
+            # instead of guessing the first one.
+            for mkey, sites in owners.items():
+                if len(sites) > 1:
+                    self._machines.pop(mkey, None)
         except Exception:
             import logging
             logging.getLogger(__name__).exception(

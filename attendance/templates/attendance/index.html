@@ -1668,10 +1668,16 @@ function onMachineInput(input, fromFocus) {
             // Stash site_id/client_id on the row so Flow 2 auto-fill has
             // them without a second lookup.
             const meta = `${it.id},'${escAttr(it.name)}',${it.site_id || 'null'},${it.client_id || 'null'},'${escAttr(it.site_label || '')}'`;
-            return `<div class="ac-item" onmousedown="pickMachine(this, ${meta})">${escHtml(it.name)}${it.site_label ? ` <span style="color:#94a3b8;font-size:.68rem;">— ${escHtml(it.site_label)}</span>` : ''}</div>`;
+            // "MACHINE - SITE"; the row's own site is listed first by the server.
+            const here = rowSiteId && it.site_id === rowSiteId;
+            return `<div class="ac-item" onmousedown="pickMachine(this, ${meta})">${escHtml(it.name)}${it.site_label ? ` <span style="color:${here ? '#2563eb' : '#94a3b8'};font-size:.68rem;">- ${escHtml(it.site_label)}</span>` : ''}</div>`;
         }).join('');
 
-        const exact = items.some(it => _normName(it.name).toLowerCase() === _normName(q).toLowerCase());
+        // "Exact" means under the row's site: the same name at ANOTHER site
+        // is a different machine, so "+ Add" must still be offered.
+        const qn = _normName(q).toLowerCase();
+        const exact = items.some(it => _normName(it.name).toLowerCase() === qn
+            && (!rowSiteId || it.site_id === rowSiteId));
         if (IS_ADMIN && q && !exact) {
             if (rowSiteId) {
                 // Site is already chosen → inline create under it, no modal.
@@ -1681,7 +1687,7 @@ function onMachineInput(input, fromFocus) {
                 html += `<div class="ac-item ac-add" onmousedown="openAddMachineInline(this, '${escAttr(q)}')">+ Add '${escHtml(q)}' as new machine</div>`;
             }
         }
-        if (!html) html = `<div class="ac-empty">No machines found${rowSiteId ? ' for this site' : ''}.</div>`;
+        if (!html) html = `<div class="ac-empty">No machines found.</div>`;
         _acShowPanel(input, html);
     }, 200));
 }
@@ -1722,20 +1728,27 @@ function pickMachine(itemEl, id, name, siteId, clientId, siteLabel) {
         applyPick();
         return;
     }
-    // Mismatch: keep the machine input's previous state until admin confirms.
-    const prevName = input.value;
-    const prevId   = hidden ? hidden.value : '';
+    // Machine from ANOTHER site: a machine is identified by name + site, so
+    // the row's Site follows the machine (site and machine always match).
     applyPick();
-    _showMachineSiteConflict(tr, {
-        siteLabel: siteLabel || 'this machine\'s site',
-        confirm:   () => { fillClientSite(); _clearMachineSiteConflict(tr); },
-        cancel:    () => {
-            input.value = prevName || '';
-            if (hidden) hidden.value = prevId || '';
-            refreshMachineHint(tr);
-            _clearMachineSiteConflict(tr);
-        },
-    });
+    fillClientSite();
+    _clearSiteWarning(tr);
+    _showMachineInfoNote(tr, 'Site changed to ' + (siteLabel || 'the machine\'s site') + '.');
+}
+
+// Small blue note under the machine box; replaces any earlier banner and
+// disappears by itself.
+function _showMachineInfoNote(tr, text) {
+    if (!tr) return;
+    const wrap = tr.querySelector('.ac-wrap[data-role="machine"]');
+    if (!wrap) return;
+    _clearMachineSiteConflict(tr);
+    const note = document.createElement('div');
+    note.className = 'machine-conflict-banner';
+    note.style.cssText = 'margin-top:4px;padding:.35rem .5rem;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;font-size:.68rem;color:#1e40af;';
+    note.textContent = text;
+    wrap.appendChild(note);
+    setTimeout(() => note.remove(), 4000);
 }
 
 function _showMachineSiteConflict(tr, opts) {
@@ -1829,44 +1842,27 @@ async function _autoLinkTypedMachine(tr) {
     if (!name || parseInt(hidden ? hidden.value : '') > 0) return '';
     const siteId    = parseInt(tr.querySelector('.row-site-id')?.value) || null;
     const siteLabel = (tr.querySelector('.row-clientsite')?.value || '').trim();
-    const hdrs = { 'X-Requested-With': 'XMLHttpRequest' };
-    const look = async (withSite) => {
-        let url = '/attendance/machines/suggest/?exact=1&q=' + encodeURIComponent(name);
-        if (withSite && siteId) url += '&site_id=' + siteId;
-        const r = await fetch(url, { headers: hdrs });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-    };
+    // Same name can exist under several sites: only an exact match UNDER THE
+    // ROW'S SITE is linked. A match at another site is never guessed.
+    if (!siteId) {
+        return 'Machine "' + name + '" has no site. Pick the machine from the list (it sets the site), or pick a site first.';
+    }
     try {
-        const hits = await look(true);
+        const url = '/attendance/machines/suggest/?exact=1&only_site=1&site_id=' + siteId
+            + '&q=' + encodeURIComponent(name);
+        const r = await fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const hits = await r.json();
         if (hits.length) {
             const m = hits[0];
             if (hidden) hidden.value = String(m.id);
             input.value = m.name;
-            if (!siteId && m.site_id) {
-                const csIn = tr.querySelector('.row-clientsite');
-                const cH = tr.querySelector('.row-client-id');
-                const sH = tr.querySelector('.row-site-id');
-                if (csIn) csIn.value = m.site_label || '';
-                if (cH) cH.value = m.client_id ? String(m.client_id) : '';
-                if (sH) sH.value = String(m.site_id);
-                _clearSiteWarning(tr);
-            }
             return '';
-        }
-        if (siteId) {
-            const elsewhere = await look(false);
-            if (elsewhere.length) {
-                const other = elsewhere[0].site_label || 'another site';
-                return 'Machine "' + name + '" already exists under ' + other
-                    + (siteLabel ? ', not ' + siteLabel : '')
-                    + '. A machine name can only belong to one site — change this row\'s site to ' + other
-                    + ' or use a different machine name.';
-            }
         }
         return 'Machine "' + name + '" is not saved'
             + (siteLabel ? ' under ' + siteLabel : '')
-            + '. Pick one from the list, or open the machine box and click "+ Add" to create it.';
+            + '. Pick one from the list, or click "+ Add" to create it under '
+            + (siteLabel || 'this site') + '.';
     } catch (e) {
         return 'Could not check machine "' + name + '" (' + (e && e.message ? e.message : 'network error') + '). Try again.';
     }
@@ -1952,7 +1948,7 @@ function pickClientSite(itemEl, clientId, siteId, label) {
     const mHidden   = tr?.querySelector('.row-machine-id');
     const machineId = parseInt(mHidden?.value) || null;
     if (machineId) {
-        fetch(`/attendance/machines/suggest/?q=${encodeURIComponent(mInput.value.trim())}&site_id=${siteId}`,
+        fetch(`/attendance/machines/suggest/?q=${encodeURIComponent(mInput.value.trim())}&site_id=${siteId}&only_site=1`,
             { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
             .then(r => r.json())
             .then(rows => {
@@ -3001,8 +2997,10 @@ function _machineParentSiteName(m) {
     return s ? s.name : '';
 }
 function _machineLabel(m, dupNames) {
+    // A machine is identified by name + site (the same name can exist under
+    // several sites), so the site always sits beside the name.
     const parent = _machineParentSiteName(m);
-    return (dupNames.has(m.name) && parent) ? `${m.name} (${parent})` : m.name;
+    return parent ? `${m.name} - ${parent}` : m.name;
 }
 
 function populateSummarySiteDropdown() {

@@ -168,7 +168,7 @@ def work_log_dashboard(request):
 
     # Flat lists — still needed for the Work Summary tab, exports, and
     # legacy autocomplete of statuses.
-    machines     = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name'))
+    machines     = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name', 'site__name'))
     employees    = list(Employee.objects.filter(admin_id=admin_id, status='active').values('id', 'employee_id', 'name'))
     statuses     = list(WorkStatus.objects.filter(admin_id=admin_id).values('id', 'name'))
 
@@ -434,7 +434,7 @@ def _work_log_json(request, admin_id):
         if site_id in tree_site_ids:
             no_machine_sites.setdefault(site_id, []).append(r['employee__name'])
 
-    locations = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name'))
+    locations = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name', 'site__name'))
     statuses  = list(WorkStatus.objects.filter(admin_id=admin_id).values('id', 'name'))
     # Include since-deactivated employees who worked on this date, otherwise
     # their chips would render blank.
@@ -554,7 +554,7 @@ def _work_summary_json(request, admin_id):
             'remarks':       log.remarks or '—',
         })
 
-    locations = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name'))
+    locations = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name', 'site__name'))
 
     return JsonResponse({
         'rows':          rows,
@@ -938,6 +938,22 @@ def add_work_status(request):
         return JsonResponse({'success': False, 'error': str(e)})
 
 
+def _machine_in_site(admin_id, site_id, name, exclude_pk=None):
+    """Machine of this tenant+site whose name equals `name`, ignoring case
+    and extra whitespace — the one definition of "same machine" now that a
+    name may repeat across sites."""
+    key = ' '.join((name or '').split()).lower()
+    if not key:
+        return None
+    qs = MachineLocation.objects.filter(admin_id=admin_id, site_id=site_id)
+    if exclude_pk:
+        qs = qs.exclude(pk=exclude_pk)
+    for m in qs.order_by('pk'):
+        if ' '.join((m.name or '').split()).lower() == key:
+            return m
+    return None
+
+
 @admin_required
 @require_POST
 def add_machine_location(request):
@@ -966,36 +982,17 @@ def add_machine_location(request):
         if not site_id:
             return JsonResponse({'success': False, 'error': 'Site is required.'})
         site = get_object_or_404(Site, pk=site_id, admin_id=admin_id)
-        same_site_match = (
-            MachineLocation.objects
-            .filter(admin_id=admin_id, site=site)
-            .annotate(_trim_name=Trim('name'))
-            .filter(_trim_name__iexact=name)
-            .first()
-        )
+        # Same name under a DIFFERENT site is allowed (a machine is
+        # identified by name + site). Only a same-site match (ignoring case
+        # and extra spaces) is returned instead of creating a duplicate.
+        same_site_match = _machine_in_site(admin_id, site.pk, name)
         if same_site_match:
             return JsonResponse({
                 'success': True, 'id': same_site_match.pk,
                 'name':    same_site_match.name,
                 'site_id': site.pk, 'created': False,
             })
-        cross_site = (
-            MachineLocation.objects
-            .filter(admin_id=admin_id)
-            .exclude(site=site)
-            .annotate(_trim_name=Trim('name'))
-            .filter(_trim_name__iexact=name)
-            .select_related('site')
-            .first()
-        )
-        if cross_site:
-            other_site = cross_site.site.name if cross_site.site_id else '—'
-            return JsonResponse({
-                'success': False,
-                'error':   f'Machine "{cross_site.name}" already exists under {other_site}.',
-                'id':      cross_site.pk,
-                'site_id': cross_site.site_id,
-            }, status=400)
+        name = ' '.join(name.split())
         try:
             with transaction.atomic():
                 loc = MachineLocation.objects.create(
@@ -1003,9 +1000,7 @@ def add_machine_location(request):
                 )
         except IntegrityError:
             # Raced with another request; re-read and return it.
-            loc = MachineLocation.objects.filter(
-                admin_id=admin_id, name__iexact=name,
-            ).first()
+            loc = _machine_in_site(admin_id, site.pk, name)
             if not loc:
                 return JsonResponse(
                     {'success': False, 'error': 'Could not create machine. Please retry.'},
@@ -1311,6 +1306,14 @@ def move_machine(request, machine_id):
                 'machine_id': machine.pk, 'site_id': target.pk,
                 'client_id': target.client_id,
             })
+        clash = _machine_in_site(admin_id, target.pk, machine.name, exclude_pk=machine.pk)
+        if clash:
+            return JsonResponse({
+                'success': False,
+                'error': f'Site "{target.name}" already has a machine named '
+                         f'"{clash.name}". Rename one of them first — machines '
+                         f'are never merged automatically.',
+            }, status=400)
         machine.site = target
         machine.save(update_fields=['site'])
         return JsonResponse({
@@ -1454,18 +1457,14 @@ def edit_machine(request, machine_id):
                 {'success': False, 'error': 'Machine name is required.'}, status=400,
             )
         machine = get_object_or_404(MachineLocation, pk=machine_id, admin_id=admin_id)
-        dup = (
-            MachineLocation.objects
-            .filter(admin_id=admin_id, name__iexact=name)
-            .exclude(pk=machine.pk)
-            .first()
-        )
+        dup = _machine_in_site(admin_id, machine.site_id, name, exclude_pk=machine.pk)
         if dup:
             return JsonResponse(
                 {'success': False,
-                 'error': f'Machine "{dup.name}" already exists.'},
+                 'error': f'Machine "{dup.name}" already exists under this site.'},
                 status=400,
             )
+        name = ' '.join(name.split())
         machine.name = name
         machine.save(update_fields=['name'])
         return JsonResponse({
@@ -1735,7 +1734,7 @@ def machine_monthly_report_export(request):
 
         # Row 1: Location (machine nu) | <machine> | ... | Month | <month_name>
         ws.cell(row=1, column=1, value='Location  (machine nu)').font = Font(bold=True)
-        ws.cell(row=1, column=2, value=location.name)
+        ws.cell(row=1, column=2, value=f'{location.name} - {location.site.name}')
         ws.cell(row=1, column=6, value='Month').font = Font(bold=True)
         ws.cell(row=1, column=7, value=month_name)
         # Row 2: Site
@@ -1789,7 +1788,7 @@ def machine_monthly_report_export(request):
         )
 
         # Build table data mirroring the XLSX layout.
-        header_top = ['Location  (machine nu)', location.name] + ['']*(days_in_month + 0 - 4) + ['Month', month_name]
+        header_top = ['Location  (machine nu)', f'{location.name} - {location.site.name}'] + ['']*(days_in_month + 0 - 4) + ['Month', month_name]
         # Pad to total columns = 2 + days_in_month
         total_cols = 2 + days_in_month
         if len(header_top) < total_cols:
@@ -1940,7 +1939,7 @@ def machine_history_download(request, machine_id):
         header_fill = PatternFill('solid', fgColor='F1F5F9')
 
         # Title block (rows 1-3)
-        ws.cell(row=1, column=1, value=f'Machine: {machine.name}').font = Font(bold=True, size=13)
+        ws.cell(row=1, column=1, value=f'Machine: {machine.name} - {machine.site.name}').font = Font(bold=True, size=13)
         ws.cell(row=2, column=1, value=f'Site: {site_path}').font = Font(bold=True)
         ws.cell(row=3, column=1, value=f'Generated: {today_iso}  •  Entries: {total}').font = Font(italic=True, color='64748B')
 
@@ -2006,7 +2005,7 @@ def machine_history_download(request, machine_id):
         )
 
         story = [
-            Paragraph(f'Machine: {machine.name} — Work Log History', title_style),
+            Paragraph(f'Machine: {machine.name} - {machine.site.name} — Work Log History', title_style),
             Paragraph(f'Site: {site_path} &nbsp;•&nbsp; Generated: {today_iso} &nbsp;•&nbsp; Entries: {total}', sub_style),
             Spacer(1, 4),
         ]
