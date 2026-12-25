@@ -442,6 +442,9 @@ def income_list(request):
         'date_min_iso':        date_min_iso,
         'date_max_iso':        date_max_iso,
         'date_default_iso':    date_default_iso,
+        # Date Additional entries are saved under (last day of the selected
+        # month, capped at today / range end) — the range's max date.
+        'additional_date_iso': date_max_iso,
     })
 
 
@@ -784,19 +787,24 @@ def _group_incomes_by_site(incomes, user, seed_names=None,
     # with the per-card PDF/Excel. Each date row holds the summed amount
     # and distinct From / To / Remarks; multi-entry dates expose their
     # individual items so Edit/Del stay safe per record.
+    from finance.services.additional_rows import is_additional as _is_add
     from finance.services.card_groups import group_card_rows as _grp
     from decimal import Decimal as _D
     for _c in cards:
+        # Dated rows exclude [ADDITIONAL] entries; the last "Additional" row
+        # (always present) holds them.
         _inc_items = [{
             'id':           t.pk,
             'date':         t.date,
             'amount':       t.amount or _D('0'),
             'from_account': getattr(t, 'from_account', '') or '',
             'to_account':   getattr(t, 'to_account', '') or '',
+            'additional':   _is_add(getattr(t, 'remarks', '')),
             'remarks':      getattr(t, 'remarks', '') or getattr(t, 'description', '') or '',
         } for t in _c.get('transactions', [])]
         _g = _grp(None, _inc_items)
         _c['entry_rows']   = _g['rows']
+        _c['additional']   = _g['additional']
         _c['entry_credit'] = _g['credit_total']
     return cards
 
@@ -1115,6 +1123,15 @@ def income_add(request):
         income.user     = request.user
         income.admin_id = admin_id
         income.is_salary = False
+        if (request.POST.get('additional') or '') == '1':
+            # The card's "Additional" row: marker in remarks, dated the last
+            # day of the selected month (capped at today / range end).
+            from finance.services.additional_rows import additional_date, with_marker
+            from finance.views import _parse_iso_date as _pid
+            income.remarks = with_marker(income.remarks, 500)
+            _rt = _pid(request.POST.get('range_to'))
+            if _rt:
+                income.date = additional_date(_rt)
         from finance.services.site_cards import (
             normalize_site_input, resolve_real_site_name,
         )
@@ -1309,11 +1326,23 @@ def income_edit(request, pk):
         messages.error(request, _range_err)
         return redirect('income:list')
 
+    from finance.services.additional_rows import is_additional, with_marker
+    _was_additional = is_additional(income.remarks)   # form validation mutates the instance
     form = IncomeForm(request.user, request.POST, instance=income)
 
     if form.is_valid():
         income = form.save(commit=False)
         income.admin_id = get_admin_id(request.user)
+        # An Additional entry stays one: its marker is hidden in the UI, so
+        # re-attach it on every edit.
+        if _was_additional or (request.POST.get('additional') or '') == '1':
+            income.remarks = with_marker(income.remarks, 500)
+            if (request.POST.get('additional') or '') == '1':
+                from finance.services.additional_rows import additional_date
+                from finance.views import _parse_iso_date as _pid
+                _rt = _pid(request.POST.get('range_to'))
+                if _rt and not _was_additional:
+                    income.date = additional_date(_rt)
         # Preserve is_salary across edits: only overwrite if POST explicitly
         # supplied the flag. Prevents an inline edit from the standard site
         # panel from silently flipping a salary row into a regular row.
@@ -1392,10 +1421,13 @@ def update_income_entry(request, pk):
             raise InvalidOperation
     except (InvalidOperation, ValueError, TypeError):
         return JsonResponse({'success': False, 'message': 'Invalid amount.'}, status=400)
+    from finance.services.additional_rows import keep_marker
     income.amount       = amount
     income.from_account = (request.POST.get('from_account') or '').strip()[:200]
     income.to_account   = (request.POST.get('to_account') or '').strip()[:200]
-    income.remarks      = (request.POST.get('remarks') or '').strip()[:500]
+    # The popup hides the [ADDITIONAL] marker: re-attach it for such entries.
+    income.remarks      = keep_marker(
+        income.remarks, (request.POST.get('remarks') or '').strip()[:500], 500)
     income.save(update_fields=['amount', 'from_account', 'to_account', 'remarks'])
     return JsonResponse({'success': True})
 
@@ -1464,6 +1496,7 @@ def _income_card_rows(admin_id, site_key, start, end):
         .only('id', 'amount', 'date', 'description', 'location_site',
               'from_account', 'to_account', 'remarks', 'is_salary')
     )
+    from finance.services.additional_rows import is_additional as _is_add
     from finance.services.card_groups import group_card_rows as _grp
     _items = [{
         'id':           i.pk,
@@ -1471,6 +1504,7 @@ def _income_card_rows(admin_id, site_key, start, end):
         'amount':       i.amount or _D('0'),
         'from_account': i.from_account or '',
         'to_account':   i.to_account or '',
+        'additional':   _is_add(i.remarks),
         'remarks':      i.remarks or i.description or '',
     } for i in qs if resolver.key(i.location_site) == skey]
     grouped = _grp(None, _items)
@@ -1491,6 +1525,7 @@ def _income_card_rows(admin_id, site_key, start, end):
     return {
         'site_name':    disp, 'site_label': label or disp,
         'rows':         grouped['rows'],
+        'additional':   grouped['additional'],
         'credit_total': grouped['credit_total'],
         'opening':      opening, 'credit': credit,
         'debit':        debit,   'balance': balance,
@@ -1545,17 +1580,25 @@ def export_income_card_pdf(request, site_key=''):
 
     header = ['Date', 'From', 'To', 'Amount', 'Remarks']
     rows = [header]
-    if not data['rows']:
+    _add = data.get('additional') or {}
+    if not data['rows'] and not _add.get('entry_count'):
         rows.append(['No entries', '', '', '', ''])
-    else:
-        for r in data['rows']:
-            rows.append([
-                r['date'].strftime('%d %b %Y') if r['date'] else '',
-                r['from_accounts'] or '-',
-                r['to_accounts']   or '-',
-                f"+Rs {float(r['credit']):,.2f}",
-                r['remarks'] or '-',
-            ])
+    for r in data['rows']:
+        rows.append([
+            r['date'].strftime('%d %b %Y') if r['date'] else '',
+            r['from_accounts'] or '-',
+            r['to_accounts']   or '-',
+            f"+Rs {float(r['credit']):,.2f}",
+            r['remarks'] or '-',
+        ])
+    # The "Additional" row is always last, below the last dated row.
+    rows.append([
+        'Additional',
+        _add.get('from_accounts') or '-',
+        _add.get('to_accounts')   or '-',
+        f"+Rs {float(_add.get('credit') or 0):,.2f}",
+        _add.get('remarks') or '-',
+    ])
 
     tbl = Table(rows, repeatRows=1)
     tbl.setStyle(TableStyle([
@@ -1564,6 +1607,7 @@ def export_income_card_pdf(request, site_key=''):
         ('FONTSIZE',   (0, 0), (-1, -1), 8),
         ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#cbd5e1')),
         ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
+        ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
     ]))
     story.append(tbl)
     doc.build(story)
@@ -1614,18 +1658,28 @@ def export_income_card_excel(request, site_key=''):
         c.fill = header_fill
 
     r = hdr_row
-    if not data['rows']:
+    _add = data.get('additional') or {}
+    if not data['rows'] and not _add.get('entry_count'):
         r += 1
         ws.cell(row=r, column=1, value='No entries').font = Font(italic=True, color='94A3B8')
-    else:
-        for row in data['rows']:
-            r += 1
-            ws.cell(row=r, column=1,
-                    value=(row['date'].strftime('%d %b %Y') if row['date'] else ''))
-            ws.cell(row=r, column=2, value=row['from_accounts'] or '')
-            ws.cell(row=r, column=3, value=row['to_accounts']   or '')
-            ws.cell(row=r, column=4, value=float(row['credit'])).number_format = '#,##0.00'
-            ws.cell(row=r, column=5, value=row['remarks'] or '')
+    for row in data['rows']:
+        r += 1
+        ws.cell(row=r, column=1,
+                value=(row['date'].strftime('%d %b %Y') if row['date'] else ''))
+        ws.cell(row=r, column=2, value=row['from_accounts'] or '')
+        ws.cell(row=r, column=3, value=row['to_accounts']   or '')
+        ws.cell(row=r, column=4, value=float(row['credit'])).number_format = '#,##0.00'
+        ws.cell(row=r, column=5, value=row['remarks'] or '')
+    # The "Additional" row is always last, below the last dated row.
+    r += 1
+    ws.cell(row=r, column=1, value='Additional')
+    ws.cell(row=r, column=2, value=_add.get('from_accounts') or '')
+    ws.cell(row=r, column=3, value=_add.get('to_accounts')   or '')
+    ws.cell(row=r, column=4,
+            value=float(_add.get('credit') or 0)).number_format = '#,##0.00'
+    ws.cell(row=r, column=5, value=_add.get('remarks') or '')
+    for col in range(1, 6):
+        ws.cell(row=r, column=col).font = bold
 
     for i, w in enumerate((14, 22, 22, 14, 36), start=1):
         ws.column_dimensions[chr(64 + i)].width = w

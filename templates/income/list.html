@@ -777,6 +777,53 @@
                       No income entries in this cycle.
                     </td>
                   </tr>
+                  {% comment %}
+                     ADDITIONAL row — always the LAST row of the card. Not a date
+                     row (no data-date): never sorted, never merged into a date,
+                     never hidden by the cycle filter. Entries are saved dated the
+                     last day of the selected month with the [ADDITIONAL] marker in
+                     remarks (finance.services.additional_rows). Several entries are
+                     summed here; Edit opens the entries popup.
+                  {% endcomment %}
+                  {% with a=group.additional %}
+                  <tr class="inline-income-additional-row"
+                      style="background:#fffbeb;"
+                      data-additional="1"
+                      data-add-date="{{ additional_date_iso }}"
+                      data-date-label="Additional"
+                      data-entry-count="{{ a.entry_count|default:0 }}"
+                      {% if a.only_income %}{% with only=a.only_income %}data-income-id="{{ only.id }}"
+                      data-amount="{{ only.amount|stringformat:'s' }}"
+                      data-from-account="{{ only.from_account }}"
+                      data-to-account="{{ only.to_account }}"
+                      data-remarks="{{ only.remarks }}"{% endwith %}{% endif %}>
+                    <td class="cell-date"><b>Additional</b></td>
+                    <td class="cell-from">{{ a.from_accounts|default:"-" }}</td>
+                    <td class="cell-to">{{ a.to_accounts|default:"-" }}</td>
+                    <td class="cell-amount num">{% if a.credit %}+₹{{ a.credit|floatformat:2 }}{% else %}-{% endif %}</td>
+                    <td class="cell-remarks">{{ a.remarks|default:"-"|truncatechars:80 }}</td>
+                    <td style="text-align:center;white-space:nowrap;">
+                      {% if a.entry_count > 1 %}
+                      <button type="button" class="btn-action-mini edit income-entries-btn">Edit</button>
+                      <button type="button" class="btn-action-mini edit inline-row-edit-btn" data-new="1">+ Add</button>
+                      <ul class="row-entries-list" hidden>
+                        {% for inc in a.income_items %}
+                        <li data-id="{{ inc.id }}"
+                            data-amount="{{ inc.amount|stringformat:'s' }}"
+                            data-from="{{ inc.from_account }}"
+                            data-to="{{ inc.to_account }}"
+                            data-remarks="{{ inc.remarks }}"></li>
+                        {% endfor %}
+                      </ul>
+                      {% elif a.entry_count == 1 %}
+                      <button type="button" class="btn-action-mini edit inline-row-edit-btn">Edit</button>
+                      <button type="button" class="btn-action-mini delete inline-row-del-btn">Del</button>
+                      {% else %}
+                      <button type="button" class="btn-action-mini edit inline-row-edit-btn" data-new="1">+ Add</button>
+                      {% endif %}
+                    </td>
+                  </tr>
+                  {% endwith %}
                 </tbody>
               </table>
             </div>
@@ -911,10 +958,15 @@
   });
 
   // Build editable row markup for either a new row or an existing one.
-  function buildEditRow(data) {
+  function buildEditRow(data, additional) {
     // data: { id (nullable), date, from, to, amount, remarks }
+    // additional: the card's "Additional" row — no date picker; the date is
+    // fixed (last day of the selected month) and posted via a hidden input.
+    const dateCell = additional
+      ? `<td><b>Additional</b><input type="hidden" class="inline-date" value="${esc(data.date || '')}"></td>`
+      : `<td><input type="date" class="inline-input inline-date" value="${esc(data.date || TODAY_ISO)}" min="${DATE_MIN_ISO}" max="${DATE_MAX_ISO}"></td>`;
     return `
-      <td><input type="date" class="inline-input inline-date" value="${esc(data.date || TODAY_ISO)}" min="${DATE_MIN_ISO}" max="${DATE_MAX_ISO}"></td>
+      ${dateCell}
       <td><div class="autocomplete-wrap">
             <input type="text" class="inline-input inline-from" data-field="from_account" autocomplete="off" value="${esc(data.from || '')}" placeholder="From">
             <div class="autocomplete-menu"></div>
@@ -945,7 +997,7 @@
   function readRowData(tr) {
     return {
       id:      tr.getAttribute('data-income-id') || '',
-      date:    tr.getAttribute('data-date') || '',
+      date:    tr.getAttribute('data-date') || tr.getAttribute('data-add-date') || '',
       from:    tr.getAttribute('data-from-account') || '',
       to:      tr.getAttribute('data-to-account') || '',
       amount:  tr.getAttribute('data-amount') || '',
@@ -1051,11 +1103,23 @@
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('.inline-row-edit-btn');
     if (!btn) return;
-    const tr = btn.closest('.inline-income-row');
+    const tr = btn.closest('.inline-income-row, .inline-income-additional-row');
     if (!tr) return;
-    tr._snapshot = readRowData(tr);
-    tr.innerHTML = buildEditRow(tr._snapshot);
-    tr.querySelector('.inline-date').focus();
+    const isAdd = tr.classList.contains('inline-income-additional-row');
+    if (isAdd) {
+      // Keep the exact original markup so Cancel restores every button.
+      tr._origHtml = tr.innerHTML;
+      // "+ Add" on the Additional row always starts a NEW entry.
+      tr._snapshot = btn.dataset.new
+        ? { id: '', date: tr.getAttribute('data-add-date') || '', from: '', to: '', amount: '', remarks: '' }
+        : readRowData(tr);
+      tr._isNewAdditional = !!btn.dataset.new;
+    } else {
+      tr._snapshot = readRowData(tr);
+    }
+    tr.innerHTML = buildEditRow(tr._snapshot, isAdd);
+    const dateEl = tr.querySelector('.inline-date');
+    if (dateEl && dateEl.type !== 'hidden') dateEl.focus();
   });
 
   // Cancel button (both for new rows and edited rows)
@@ -1067,6 +1131,8 @@
     clearRowError(tr);
     if (tr.classList.contains('inline-income-new-row')) {
       tr.remove();
+    } else if (tr.classList.contains('inline-income-additional-row')) {
+      if (tr._origHtml !== undefined) tr.innerHTML = tr._origHtml;
     } else if (tr._snapshot) {
       tr.innerHTML = buildReadRow(tr._snapshot);
     }
@@ -1086,10 +1152,14 @@
     const remarks = (tr.querySelector('.inline-remarks') || {}).value || '';
     if (!date)   { showRowError(tr, 'Date is required.'); return; }
     if (!amount || parseFloat(amount) <= 0) { showRowError(tr, 'Amount must be greater than zero.'); return; }
-    const id = tr.getAttribute('data-income-id') || '';
+    const isAdd = tr.classList.contains('inline-income-additional-row');
+    const id = (isAdd && tr._isNewAdditional) ? '' : (tr.getAttribute('data-income-id') || '');
     const site = siteOf(tr);
     const url = id ? EDIT_URL(id) : ADD_URL;
     const body = new URLSearchParams();
+    // "Additional" row: the server adds the [ADDITIONAL] marker and dates the
+    // entry the last day of the selected month (capped at today / range end).
+    if (isAdd) body.set('additional', '1');
     body.set('date', date);
     body.set('amount', amount);
     body.set('from_account', from);
@@ -1117,6 +1187,12 @@
       if (!resp.ok || !j.success) {
         showRowError(tr, j.message || 'Save failed.');
         btn.disabled = false;
+        return;
+      }
+      if (isAdd) {
+        // Additional row: reload so the summed row, tiles and totals are
+        // recomputed by the server.
+        reloadKeepingPlace(tr.closest('.income-card-v5'), '');
         return;
       }
       const inc = j.income || {};
@@ -1147,7 +1223,7 @@
   document.addEventListener('click', async (e) => {
     const btn = e.target.closest('.inline-row-del-btn');
     if (!btn) return;
-    const tr = btn.closest('.inline-income-row');
+    const tr = btn.closest('.inline-income-row, .inline-income-additional-row');
     if (!tr) return;
     const id = tr.getAttribute('data-income-id');
     if (!id) { tr.remove(); return; }
@@ -1189,7 +1265,9 @@
     const tr = document.createElement('tr');
     tr.className = 'inline-income-new-row';
     tr.innerHTML = buildEditRow({ date: TODAY_ISO });
-    tbody.appendChild(tr);
+    // New dated rows go above the card's "Additional" row, which stays last.
+    const addRow = tbody.querySelector('.inline-income-additional-row');
+    if (addRow) tbody.insertBefore(tr, addRow); else tbody.appendChild(tr);
     tr.querySelector('.inline-date').focus();
   });
 
@@ -1873,7 +1951,16 @@
 window.addEventListener('load', function () {
   var id = new URLSearchParams(window.location.search).get('edit_income');
   if (!id || !/^[0-9]+$/.test(id)) return;
-  var row = document.querySelector('.inline-income-row[data-income-id="' + id + '"]');
+  var row = document.querySelector(
+    '.inline-income-row[data-income-id="' + id + '"], ' +
+    '.inline-income-additional-row[data-income-id="' + id + '"]');
+  // An entry inside a multi-entry Additional row: open that row's popup.
+  var inPopup = null;
+  if (!row) {
+    var li = document.querySelector(
+      '.inline-income-additional-row .row-entries-list > li[data-id="' + id + '"]');
+    if (li) { row = li.closest('tr'); inPopup = row.querySelector('.income-entries-btn'); }
+  }
   if (!row) return;
   var card = row.closest('.income-card-v5');
   var panel = row.closest('.inline-income-panel');
@@ -1881,8 +1968,9 @@ window.addEventListener('load', function () {
     var view = card && card.querySelector('[data-view-site]');
     if (view) view.click();
   }
-  window.spimShowIncomeRow(row);
-  var edit = row.querySelector('.inline-row-edit-btn');
+  // The Additional row is not a dated row: no cycle to switch to.
+  if (!row.classList.contains('inline-income-additional-row')) window.spimShowIncomeRow(row);
+  var edit = inPopup || row.querySelector('.inline-row-edit-btn');
   if (edit) edit.click();
   row.scrollIntoView({ block: 'center' });
   // So the reload after saving does not open edit mode again.

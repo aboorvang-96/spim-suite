@@ -222,6 +222,7 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
     import datetime as _dt
     from decimal import Decimal as _D
     from accounts.views import get_admin_id
+    from finance.services.additional_rows import is_additional as _is_additional
     admin_id = get_admin_id(user)
 
     # Normalise the (raw -> key, display) for a site value so the "(No Site)"
@@ -270,7 +271,7 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
         income_qs = exclude_salary_incomes(
             Income.objects.filter(admin_id=admin_id).only(
                 'id', 'amount', 'location_site', 'date',
-                'from_account', 'to_account', 'is_salary',
+                'from_account', 'to_account', 'is_salary', 'remarks',
             )
         )
         for i in income_qs:
@@ -296,6 +297,8 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
                     'amount':       i.amount or _D('0'),
                     'from_account': (i.from_account or ''),
                     'to_account':   (i.to_account or ''),
+                    # Raw remarks: only read to spot the [ADDITIONAL] marker.
+                    'remarks':      (i.remarks or ''),
                 })
     except Exception:
         # Income table unavailable (e.g. migration not yet applied). Render
@@ -412,9 +415,13 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
         # keeps parsing; the template now renders `entry_rows` below instead.
         _by_date = {}
         for _t in g['transactions']:
+            if _is_additional(_t.description):
+                continue   # shown only in the Additional row
             _by_date.setdefault(_t.date, []).append(_t)
         _incomes = {}
         for _inc in g['income_rows']:
+            if _is_additional(_inc.get('remarks')):
+                continue
             _incomes.setdefault(_inc['date'], []).append(_inc)
         _combined = []
         for _d in sorted(set(_by_date) | set(_incomes), key=lambda d: d or _dt.date.min):
@@ -446,10 +453,14 @@ def _group_expenses_by_site(expenses, user, seed_names=None, income_date_filter=
             'amount':       _inc.get('amount') or _D('0'),
             'from_account': _inc.get('from_account') or '',
             'to_account':   _inc.get('to_account') or '',
-            'remarks':      '',
+            # Income remarks never show on the dated expense rows; they are
+            # passed only for Additional entries (marker detection + display).
+            'remarks':      (_inc.get('remarks') or '')
+                            if _is_additional(_inc.get('remarks')) else '',
         } for _inc in g['income_rows']]
         _grouped = _grp(_exp_items, _inc_items)
         g['entry_rows']      = _grouped['rows']
+        g['additional']      = _grouped['additional']
         g['cat_totals']      = _grouped['cat_totals']
         g['cat_total_list']  = _grouped['cat_total_list']
         g['entry_debit']     = _grouped['debit_total']
@@ -694,6 +705,7 @@ def _build_day_row(date, txns):
     count > 1 in a column means several records share that category on the
     same day — the UI shows the sum and keeps that cell read-only."""
     from decimal import Decimal as _D
+    from finance.services.additional_rows import strip_marker
     txns = sorted(txns, key=lambda t: t.pk)
     cats = {c: {'key': c, 'amount': _D('0'), 'count': 0} for c in DAY_ROW_CATEGORIES}
     remarks = []
@@ -701,7 +713,7 @@ def _build_day_row(date, txns):
         slot = cats[_day_row_cat(t.expense_category)]
         slot['amount'] += (t.amount or _D('0'))
         slot['count'] += 1
-        d = (t.description or '').strip()
+        d = strip_marker(t.description)
         if d and d not in remarks:
             remarks.append(d)
     return {
@@ -725,19 +737,30 @@ def _day_row_json(day):
     }
 
 
-def _day_expense_txns(admin_id, skey, date, lock=False):
+def _day_expense_txns(admin_id, skey, date, lock=False, additional=False, window=None):
     """Every non-salary expense Transaction for (tenant, site key, date) —
     the same population the site panel renders. Site matching uses the
-    shared site_key() so '', NULL and '(No Site)' land in one bucket."""
+    shared site_key() so '', NULL and '(No Site)' land in one bucket.
+
+    Dated rows never include [ADDITIONAL] entries. With additional=True the
+    result is instead ONLY the marked entries of the site inside `window`
+    (start, end) — the population of the card's Additional row."""
+    from finance.services.additional_rows import ADDITIONAL_MARKER, is_additional
     from finance.services.site_resolver import get_resolver
     resolver = get_resolver(admin_id)
-    qs = (Transaction.objects
-          .filter(admin_id=admin_id, type='expense', date=date)
-          .order_by('pk'))
-    qs = exclude_salary_rows(qs)
+    qs = Transaction.objects.filter(admin_id=admin_id, type='expense')
+    if additional:
+        w0, w1 = window or (date, date)
+        qs = qs.filter(date__gte=w0, date__lte=w1,
+                       description__startswith=ADDITIONAL_MARKER)
+    else:
+        qs = qs.filter(date=date)
+    qs = exclude_salary_rows(qs.order_by('pk'))
     if lock:
         qs = qs.select_for_update()
-    return [t for t in qs if resolver.key(t.location_site) == skey]
+    return [t for t in qs
+            if resolver.key(t.location_site) == skey
+            and is_additional(t.description) == bool(additional)]
 
 
 def _parse_day_amount(raw):
@@ -778,10 +801,27 @@ def save_expense_day(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'POST required.'}, status=405)
 
+    from finance.services.additional_rows import (
+        ADDITIONAL_MARKER, additional_date, strip_marker, with_marker,
+    )
+
     admin_id = get_admin_id(request.user)
     raw_site = request.POST.get('site', '')
     skey = get_resolver(admin_id).key(raw_site)
-    date = _parse_iso_date(request.POST.get('date'))
+    # additional=1: the card's "Additional" row. The date is decided here
+    # (last day of the selected month, capped at today / range end) and the
+    # row's population is every [ADDITIONAL] entry of the site in the range.
+    additional = (request.POST.get('additional') or '') == '1'
+    range_from = _parse_iso_date(request.POST.get('range_from'))
+    range_to = _parse_iso_date(request.POST.get('range_to'))
+    window = None
+    if additional:
+        date = additional_date(range_to or today_ist())
+        window = (range_from or date.replace(day=1), range_to or date)
+        if window[0] > window[1]:
+            window = (date, date)
+    else:
+        date = _parse_iso_date(request.POST.get('date'))
     if date is None:
         return JsonResponse({'success': False, 'message': 'Please enter a valid date.'}, status=400)
     try:
@@ -792,8 +832,6 @@ def save_expense_day(request):
     # Inline row saves carry the on-screen From/To range. A date outside
     # that window is rejected so the inline Add / Edit can't slip an entry
     # into a different month than the one the user is looking at.
-    range_from = _parse_iso_date(request.POST.get('range_from'))
-    range_to = _parse_iso_date(request.POST.get('range_to'))
     if range_from and date < range_from:
         return JsonResponse({
             'success': False,
@@ -805,14 +843,18 @@ def save_expense_day(request):
             'message': 'Date is outside the selected month.',
         }, status=400)
 
+    def _row_txns(lock=False):
+        return _day_expense_txns(admin_id, skey, date, lock=lock,
+                                 additional=additional, window=window)
+
     if (request.POST.get('action') or '') == 'delete':
         wanted = {int(x) for x in request.POST.get('pks', '').split(',') if x.strip().isdigit()}
         with db_tx.atomic():
-            txns = _day_expense_txns(admin_id, skey, date, lock=True)
+            txns = _row_txns(lock=True)
             for t in txns:
                 if t.pk in wanted:
                     t.delete()
-            remaining = _day_expense_txns(admin_id, skey, date)
+            remaining = _row_txns()
         return JsonResponse({'success': True, 'day': _day_row_json(_build_day_row(date, remaining))})
 
     new_vals, orig_vals = {}, {}
@@ -823,13 +865,23 @@ def save_expense_day(request):
             return JsonResponse({'success': False,
                                  'message': f'Invalid amount in {DAY_ROW_LABELS[c]}.'}, status=400)
         new_vals[c], orig_vals[c] = nv, ov
-    remarks = (request.POST.get('remarks') or '').strip()[:300]
+    # Additional entries store "[ADDITIONAL] <remarks>" so the text budget
+    # for the user's own remarks is the column size minus the marker.
+    _rlim = 300 - len(ADDITIONAL_MARKER) - 1 if additional else 300
+    remarks = strip_marker(request.POST.get('remarks') or '')[:_rlim]
     # 'new' = the +Add Row template: its remarks belong only to the records
     # it creates, never to entries already saved for that date.
     is_new_row = (request.POST.get('mode') or '') == 'new'
     remarks_changed = (not is_new_row) and (
-        remarks != (request.POST.get('orig_remarks') or '').strip()[:300])
+        remarks != strip_marker(request.POST.get('orig_remarks') or '')[:_rlim])
     create_desc = remarks if (is_new_row or remarks_changed) else ''
+    if additional:
+        # Every record created for the row must carry the marker, even when
+        # it has no remarks — that is what keeps it out of the dated rows.
+        create_desc = with_marker(create_desc, 300)
+        stored_remarks = with_marker(remarks, 300)
+    else:
+        stored_remarks = remarks
 
     # Resolve/register the site before taking row locks (ensure_site has
     # its own atomic block and never raises).
@@ -837,7 +889,7 @@ def save_expense_day(request):
     date_disp = date.strftime('%d %b %Y')
 
     with db_tx.atomic():
-        txns = _day_expense_txns(admin_id, skey, date, lock=True)
+        txns = _row_txns(lock=True)
         by_cat = {c: [] for c in DAY_ROW_CATEGORIES}
         for t in txns:
             by_cat[_day_row_cat(t.expense_category)].append(t)
@@ -885,11 +937,11 @@ def save_expense_day(request):
                     modified_by=request.user,
                 )
 
-        remaining = _day_expense_txns(admin_id, skey, date)
+        remaining = _row_txns()
         if remarks_changed:
             for t in remaining:
-                if (t.description or '') != remarks:
-                    t.description = remarks
+                if (t.description or '') != stored_remarks:
+                    t.description = stored_remarks
                     t.modified_by = request.user
                     t.save(update_fields=['description', 'modified_by', 'updated_at'])
 
@@ -1364,9 +1416,14 @@ def transaction_list(request):
     # populated for other consumers; we zero it here and recompute Balance
     # as Credit - Debit so every card figure lives inside the range.
     from decimal import Decimal as _Dec
+    from finance.services.card_groups import group_card_rows as _empty_grp
     for _g in sites_grouped:
         _g['opening'] = _Dec('0')
         _g['balance'] = (_g.get('credit') or _Dec('0')) - (_g.get('debit') or _Dec('0'))
+        # Every card shows an Additional row, even one built without rows
+        # (ledger-only cards such as "Other entries").
+        if not _g.get('additional'):
+            _g['additional'] = _empty_grp()['additional']
 
     # Date-picker bounds for inline Add Row, Edit and the Add Expense modal.
     # min = range start; max = min(range end, today IST); default = today
@@ -1411,6 +1468,9 @@ def transaction_list(request):
         'date_min_iso':          date_min_iso,
         'date_max_iso':          date_max_iso,
         'date_default_iso':      date_default_iso,
+        # Date Additional entries are saved under (display only: the server
+        # recomputes it from the posted range).
+        'additional_date_iso':   date_max_iso,
         'location_sites_json':  _location_sites_json(request.user),
         'income_sources_json':  _shared_sources_json(request.user),
         'accounts_json':        _shared_accounts_json(request.user),
@@ -1506,6 +1566,7 @@ def edit_transaction(request, pk):
     post_data = request.POST.copy()
     post_data['type'] = 'expense'
 
+    _old_desc = t.description   # form validation mutates the instance
     form = TransactionForm(request.user, post_data, instance=t)
     ajax = _is_ajax(request)
 
@@ -1514,6 +1575,8 @@ def edit_transaction(request, pk):
         obj.user     = request.user
         obj.type     = 'expense'
         obj.admin_id = get_admin_id(request.user)
+        from finance.services.additional_rows import keep_marker
+        obj.description = keep_marker(_old_desc, obj.description, 300)
         from finance.services.site_cards import (
             normalize_site_input, resolve_real_site_name,
         )
@@ -1577,6 +1640,9 @@ def update_expense_entry(request, pk):
         return JsonResponse({'success': False, 'message': 'Invalid amount.'}, status=400)
     cat = (request.POST.get('expense_category') or '').strip().lower()[:20]
     remarks = (request.POST.get('description') or '').strip()[:500]
+    # An Additional entry stays one: re-attach the marker the popup hides.
+    from finance.services.additional_rows import keep_marker
+    remarks = keep_marker(t.description, remarks, 300)
     t.amount = amount
     if cat:
         t.expense_category = cat
@@ -1861,13 +1927,44 @@ def _export_data(request):
                 'site': _resolver.name(raw) if key else OTHER_ENTRIES_LABEL,
                 'rows': [], 'opening': _D('0'), 'credit': _D('0'),
                 'debit': _D('0'),
+                # [ADDITIONAL] entries: kept out of 'rows', printed as one
+                # last "Additional" row per site.
+                'add_txns': [], 'add_incomes': [],
             }
         return g
 
+    from finance.services.additional_rows import (
+        ADDITIONAL_MARKER, is_additional as _is_add, strip_marker as _strip,
+    )
     for t in rows:
         g = _group(t.location_site)
-        g['rows'].append(t)
+        if _is_add(t.description):
+            g['add_txns'].append(t)
+        else:
+            g['rows'].append(t)
         g['debit'] += t.amount or _D('0')
+
+    # Additional incomes (credit side of the Additional row) in the window.
+    _rs0 = start or cycle_start
+    _re0 = end or cycle_end
+    try:
+        from finance.services.salary_ledger import exclude_salary_incomes
+        _add_inc = exclude_salary_incomes(
+            Income.objects.filter(admin_id=admin_id, date__gte=_rs0, date__lte=_re0,
+                                  remarks__startswith=ADDITIONAL_MARKER)
+            .only('amount', 'location_site', 'date', 'from_account',
+                  'to_account', 'remarks', 'is_salary')
+        )
+        for _i in _add_inc:
+            if not _is_add(_i.remarks):
+                continue
+            if wanted is not None and _resolver.key(_i.location_site) not in wanted:
+                continue
+            _group(_i.location_site)['add_incomes'].append(_i)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception(
+            "_export_data: additional incomes failed admin=%s", admin_id)
 
     # Range-based ledger — opening (history before From) and credit (in range).
     # Replaces the cycle-only / credit-only legacy branches so downloads match
@@ -1881,9 +1978,33 @@ def _export_data(request):
             if amount and (wanted is None or key in wanted):
                 _group(rledger['display'].get(key) or key)[field] = amount
 
+    def _join_distinct(values):
+        out = []
+        for v in values:
+            v = (v or '').strip()
+            if v and v not in out:
+                out.append(v)
+        return ', '.join(out)
+
     for g in sites.values():
         g['rows'].sort(key=lambda x: x.date or datetime.date.min)
         g['balance'] = g['opening'] + g['credit'] - g['debit']
+        # One "Additional" row per site, printed after the last dated row.
+        _cats = {c: 0.0 for c in EXPORT_CATEGORIES}
+        _txns = g.pop('add_txns')
+        for _t in _txns:
+            for _c, _v in _row_category_amounts(_t).items():
+                _cats[_c] += _v
+        _incs = g.pop('add_incomes')
+        g['additional'] = {
+            'cats':    _cats,
+            'credit':  sum((_i.amount or _D('0') for _i in _incs), _D('0')),
+            'from':    _join_distinct(_i.from_account for _i in _incs),
+            'to':      _join_distinct(_i.to_account for _i in _incs),
+            'remarks': _join_distinct(
+                [_strip(_t.description) for _t in _txns]
+                + [_strip(_i.remarks) for _i in _incs]),
+        }
     ordered = sorted(sites.values(), key=lambda g: g['site'].lower())
     totals = {
         field: sum((float(g[field]) for g in ordered), 0.0)
@@ -1979,6 +2100,17 @@ def _render_expenses_pdf(request):
                   for c in EXPORT_CATEGORIES),
                 (t.description or '')[:60],
             ])
+        # "Additional" row — always last for the site.
+        _a = g.get('additional') or {}
+        _ac = _a.get('cats') or {}
+        data.append([
+            'Additional',
+            f"{float(_a['credit']):,.2f}" if _a.get('credit') else '',
+            (_a.get('from') or '')[:24],
+            (_a.get('to') or '')[:24],
+            *(f"{_ac[c]:,.2f}" if _ac.get(c) else '' for c in EXPORT_CATEGORIES),
+            (_a.get('remarks') or '')[:60],
+        ])
         tbl = Table(data, repeatRows=1, colWidths=[
             22 * mm, 20 * mm, 26 * mm, 26 * mm,
             18 * mm, 18 * mm, 18 * mm, 18 * mm, 18 * mm, 22 * mm,
@@ -1993,6 +2125,7 @@ def _render_expenses_pdf(request):
             ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
             ('ALIGN',      (4, 1), (9, -1), 'RIGHT'),
             ('ALIGN',      (1, 1), (1, -1), 'RIGHT'),
+            ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
         ]))
         story.append(tbl)
 
@@ -2078,6 +2211,22 @@ def export_expenses_excel(request):
                     cell.number_format = '#,##0.00'
             ws.cell(row=r, column=12, value=t.description or '')
             r += 1
+        # "Additional" row — always the site's last row.
+        _a = g.get('additional') or {}
+        _ac = _a.get('cats') or {}
+        ws.cell(row=r, column=1, value=g['site'])
+        ws.cell(row=r, column=2, value='Additional')
+        if _a.get('credit'):
+            ws.cell(row=r, column=3, value=float(_a['credit'])).number_format = '#,##0.00'
+        ws.cell(row=r, column=4, value=_a.get('from') or '')
+        ws.cell(row=r, column=5, value=_a.get('to') or '')
+        for i, k in enumerate(EXPORT_CATEGORIES):
+            if _ac.get(k):
+                ws.cell(row=r, column=6 + i, value=_ac[k]).number_format = '#,##0.00'
+        ws.cell(row=r, column=12, value=_a.get('remarks') or '')
+        for col in range(1, 13):
+            ws.cell(row=r, column=col).font = Font(bold=True)
+        r += 1
 
     ws.freeze_panes = 'A5'
     for i in range(1, 13):
@@ -2184,9 +2333,10 @@ def _card_download_rows(admin_id, site_key, start, end):
         Income.objects
         .filter(admin_id=admin_id, date__gte=start, date__lte=end)
         .only('id', 'amount', 'date', 'description', 'location_site',
-              'from_account', 'to_account', 'is_salary')
+              'from_account', 'to_account', 'is_salary', 'remarks')
     )
 
+    from finance.services.additional_rows import is_additional as _is_add
     from finance.services.card_groups import group_card_rows as _grp
     _exp_items = [{
         'id':       t.pk,
@@ -2195,13 +2345,16 @@ def _card_download_rows(admin_id, site_key, start, end):
         'category': _day_row_cat(getattr(t, 'expense_category', '') or ''),
         'remarks':  t.description or '',
     } for t in exp_qs if resolver.key(t.location_site) == skey]
+    # Additional incomes carry their marker in Income.remarks; dated rows keep
+    # showing the description exactly as before.
     _inc_items = [{
         'id':           i.pk,
         'date':         i.date,
         'amount':       i.amount or _D('0'),
         'from_account': i.from_account or '',
         'to_account':   i.to_account or '',
-        'remarks':      i.description or '',
+        'additional':   _is_add(i.remarks),
+        'remarks':      (i.remarks if _is_add(i.remarks) else i.description) or '',
     } for i in inc_qs if resolver.key(i.location_site) == skey]
     grouped = _grp(_exp_items, _inc_items)
 
@@ -2222,6 +2375,7 @@ def _card_download_rows(admin_id, site_key, start, end):
         'site_name':     disp,
         'site_label':    label or disp,
         'rows':          grouped['rows'],
+        'additional':    grouped['additional'],
         'cat_totals':    grouped['cat_totals'],
         'debit_total':   grouped['debit_total'],
         'credit_total':  grouped['credit_total'],
@@ -2283,22 +2437,27 @@ def export_card_pdf(request, site_key):
               'Remarks']
     cats = ('food', 'room', 'diesel', 'travel', 'ticket', 'other')
     rows = [header]
-    if not data['rows']:
+    _add = data.get('additional') or {}
+    if not data['rows'] and not _add.get('entry_count'):
         rows.append(['No entries'] + [''] * (len(header) - 1))
-    else:
-        for r in data['rows']:
-            date_disp = r['date'].strftime('%d %b %Y') if r['date'] else ''
-            credit_cell = (f"+Rs {float(r['credit']):,.2f}"
-                           if r['credit'] else '-')
-            row = [date_disp,
-                   credit_cell,
-                   r['from_accounts'] or '-',
-                   r['to_accounts']   or '-']
-            for c in cats:
-                v = r['cats'].get(c) or 0
-                row.append(f"-Rs {float(v):,.2f}" if v else '-')
-            row.append(r['remarks'] or '-')
-            rows.append(row)
+
+    def _pdf_row(r, date_disp):
+        credit_cell = (f"+Rs {float(r['credit']):,.2f}"
+                       if r.get('credit') else '-')
+        row = [date_disp,
+               credit_cell,
+               r.get('from_accounts') or '-',
+               r.get('to_accounts')   or '-']
+        for c in cats:
+            v = (r.get('cats') or {}).get(c) or 0
+            row.append(f"-Rs {float(v):,.2f}" if v else '-')
+        row.append(r.get('remarks') or '-')
+        return row
+
+    for r in data['rows']:
+        rows.append(_pdf_row(r, r['date'].strftime('%d %b %Y') if r['date'] else ''))
+    # The "Additional" row is always last, below the last dated row.
+    rows.append(_pdf_row(_add, 'Additional'))
 
     tbl = Table(rows, repeatRows=1)
     tbl.setStyle(TableStyle([
@@ -2308,6 +2467,8 @@ def export_card_pdf(request, site_key):
         ('FONTSIZE',   (0, 0), (-1, -1), 8),
         ('GRID',       (0, 0), (-1, -1), 0.25, colors.HexColor('#cbd5e1')),
         ('VALIGN',     (0, 0), (-1, -1), 'MIDDLE'),
+        # Additional row (always the last row) in bold.
+        ('FONTNAME',   (0, -1), (-1, -1), 'Helvetica-Bold'),
     ]))
     story.append(tbl)
     doc.build(story)
@@ -2363,23 +2524,32 @@ def export_card_excel(request, site_key):
 
     r = hdr_row
     cats = ('food', 'room', 'diesel', 'travel', 'ticket', 'other')
-    if not data['rows']:
+    _add = data.get('additional') or {}
+    if not data['rows'] and not _add.get('entry_count'):
         r += 1
         ws.cell(row=r, column=1, value='No entries').font = Font(italic=True, color='94A3B8')
-    else:
-        for row in data['rows']:
-            r += 1
-            ws.cell(row=r, column=1,
-                    value=(row['date'].strftime('%d %b %Y') if row['date'] else ''))
-            if row['credit']:
-                ws.cell(row=r, column=2, value=float(row['credit'])).number_format = '#,##0.00'
-            ws.cell(row=r, column=3, value=row['from_accounts'] or '')
-            ws.cell(row=r, column=4, value=row['to_accounts']   or '')
-            for i, c in enumerate(cats, start=5):
-                v = row['cats'].get(c) or 0
-                if v:
-                    ws.cell(row=r, column=i, value=float(v)).number_format = '#,##0.00'
-            ws.cell(row=r, column=11, value=row['remarks'] or '')
+
+    def _xl_row(row, date_label, bold_row=False):
+        ws.cell(row=r, column=1, value=date_label)
+        if row.get('credit'):
+            ws.cell(row=r, column=2, value=float(row['credit'])).number_format = '#,##0.00'
+        ws.cell(row=r, column=3, value=row.get('from_accounts') or '')
+        ws.cell(row=r, column=4, value=row.get('to_accounts')   or '')
+        for i, c in enumerate(cats, start=5):
+            v = (row.get('cats') or {}).get(c) or 0
+            if v:
+                ws.cell(row=r, column=i, value=float(v)).number_format = '#,##0.00'
+        ws.cell(row=r, column=11, value=row.get('remarks') or '')
+        if bold_row:
+            for col in range(1, 12):
+                ws.cell(row=r, column=col).font = bold
+
+    for row in data['rows']:
+        r += 1
+        _xl_row(row, row['date'].strftime('%d %b %Y') if row['date'] else '')
+    # The "Additional" row is always last, below the last dated row.
+    r += 1
+    _xl_row(_add, 'Additional', bold_row=True)
 
     for i, w in enumerate((14, 14, 22, 22, 10, 10, 10, 10, 10, 14, 30), start=1):
         ws.column_dimensions[chr(64 + i)].width = w
