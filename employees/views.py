@@ -935,6 +935,11 @@ def salary_dashboard(request):
         total_ot = 0
         total_advance = 0
         processed_count = 0
+        # Total Payout tile: sums of the SALARY column of the rows rendered
+        # below (same filtered queryset + selected month), split by type.
+        tile_employees = 0.0
+        tile_vehicles = 0.0
+        tile_contract = 0.0
 
         # For selecting specific month salary
         target_date = None
@@ -996,6 +1001,13 @@ def salary_dashboard(request):
             # it here would lock the row at a stale value (e.g. ₹0 from an
             # earlier save when attendance had not yet been marked).
             net = float(compute_net_pay_for_record(attendance_earnings, salary_record))
+
+            if getattr(e, 'is_vehicle', False):
+                tile_vehicles += net
+            elif e.is_contract:
+                tile_contract += net
+            else:
+                tile_employees += net
 
             if salary_record:
                 processed_count += 1
@@ -1076,13 +1088,12 @@ def salary_dashboard(request):
         # Transaction pool used previously was incomplete for attendance
         # entered before the live-sync cutover. Cycle window comes from
         # get_salary_cycle(today_ist()) — the canonical 26→25 helper.
-        from accounts.cycle_utils import get_salary_cycle as _kpi_get_cycle
-        from accounts.date_utils import today_ist as _kpi_today
-        _kc = _kpi_get_cycle(_kpi_today())
-        total_net = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end']))
-        total_net_employees = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end'], is_vehicle=False, contract=False))
-        total_net_contract = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end'], contract=True))
-        total_net_vehicles = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end'], is_vehicle=True))
+        # Headline = Employees + Vehicles + Contract (each row counted once),
+        # so the tile always matches the table under the active month/filters.
+        total_net_employees = tile_employees
+        total_net_vehicles = tile_vehicles
+        total_net_contract = tile_contract
+        total_net = tile_employees + tile_vehicles + tile_contract
 
         return JsonResponse({
             'salaries': emp_list,
