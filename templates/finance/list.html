@@ -1047,9 +1047,19 @@
                                             {% endwith %}
                                             {% elif r.entry_count == 1 and r.income_items %}
                                             {% with only=r.income_items.0 %}
-                                            <a href="{% url 'income:list' %}?edit_income={{ only.id }}"
-                                               class="btn-action-mini edit"
-                                               style="text-decoration:none;font-size:10px;">Edit in Income</a>
+                                            <button type="button" class="btn-action-mini edit row-entries-btn">Edit</button>
+                                            <button type="button" class="btn-action-mini delete row-income-del-btn"
+                                                    data-income-id="{{ only.id }}">Del</button>
+                                            <ul class="row-entries-list" hidden>
+                                                {% for inc in r.income_items %}
+                                                <li data-kind="income"
+                                                    data-id="{{ inc.id }}"
+                                                    data-amount="{{ inc.amount|stringformat:'s' }}"
+                                                    data-from="{{ inc.from_account }}"
+                                                    data-to="{{ inc.to_account }}"
+                                                    data-remarks="{{ inc.remarks }}"></li>
+                                                {% endfor %}
+                                            </ul>
                                             {% endwith %}
                                             {% else %}
                                             <button type="button" class="btn-action-mini edit row-entries-btn">Edit</button>
@@ -1157,9 +1167,19 @@
                                             <button type="button" class="btn-action-mini delete row-day-delete-btn">Del</button>
                                             {% elif a.only_income %}
                                             <button type="button" class="btn-action-mini edit row-edit-btn">+ Add</button>
-                                            <a href="{% url 'income:list' %}?edit_income={{ a.only_income.id }}"
-                                               class="btn-action-mini edit"
-                                               style="text-decoration:none;font-size:10px;">Edit in Income</a>
+                                            <button type="button" class="btn-action-mini edit row-entries-btn">Edit</button>
+                                            <button type="button" class="btn-action-mini delete row-income-del-btn"
+                                                    data-income-id="{{ a.only_income.id }}">Del</button>
+                                            <ul class="row-entries-list" hidden>
+                                                {% for inc in a.income_items %}
+                                                <li data-kind="income"
+                                                    data-id="{{ inc.id }}"
+                                                    data-amount="{{ inc.amount|stringformat:'s' }}"
+                                                    data-from="{{ inc.from_account }}"
+                                                    data-to="{{ inc.to_account }}"
+                                                    data-remarks="{{ inc.remarks }}"></li>
+                                                {% endfor %}
+                                            </ul>
                                             {% else %}
                                             <button type="button" class="btn-action-mini edit row-edit-btn">+ Add</button>
                                             {% endif %}
@@ -3429,7 +3449,8 @@
   const CSRF = '{{ csrf_token }}';
   const EXPENSE_DELETE_URL = "{% url 'expenses:delete' 0 %}";
   const EXPENSE_UPDATE_URL = "/expenses/entry/__PK__/update/";
-  const INCOME_EDIT_URL    = "{% url 'income:list' %}";
+  const INCOME_DELETE_URL  = "/income/__PK__/delete/";
+  const INCOME_UPDATE_URL  = "/income/entry/__PK__/update/";
   const CAT_CHOICES = [
     ['food','Food'],['room','Room'],['diesel','Diesel'],
     ['travel','Travel'],['ticket','Ticket'],['other','Other'],
@@ -3488,7 +3509,7 @@
         '</div>'
       );
     }
-    // income (read-only here — editing happens in the Income page)
+    // income — edited inline here (amount / from / to / remarks)
     return (
       '<div class="entry-card" data-kind="income" data-id="' + esc(id) + '">' +
         '<div class="row static">' +
@@ -3497,8 +3518,25 @@
           '<span>To: ' + esc(li.dataset.to || '—') + '</span>' +
           '<span>Remarks: ' + esc(remarks || '—') + '</span>' +
           '<span class="actions">' +
-            '<a href="' + INCOME_EDIT_URL + '?edit_income=' + encodeURIComponent(id) + '" class="btn-action-mini edit" style="text-decoration:none;">Edit in Income</a>' +
+            '<button type="button" class="btn-action-mini edit entry-edit-btn">Edit</button>' +
+            '<button type="button" class="btn-action-mini delete entry-del-btn">Del</button>' +
           '</span>' +
+        '</div>' +
+        '<div class="edit-form">' +
+          '<div class="row">' +
+            '<label>Amount <input type="number" step="0.01" min="0.01" class="ef-amount" value="' + esc(amount) + '"></label>' +
+            '<label>From <input type="text" class="ef-from" value="' + esc(li.dataset.from || '') + '"></label>' +
+            '<label>To <input type="text" class="ef-to" value="' + esc(li.dataset.to || '') + '"></label>' +
+          '</div>' +
+          '<div class="row" style="margin-top:6px;">' +
+            '<label style="flex:1 1 100%;">Remarks <input type="text" class="ef-remarks" value="' + esc(remarks) + '" style="width:100%;"></label>' +
+          '</div>' +
+          '<div class="row" style="margin-top:6px;">' +
+            '<span class="actions">' +
+              '<button type="button" class="btn-action-mini edit entry-save-btn">Save</button>' +
+              '<button type="button" class="btn-action-mini entry-cancel-btn">Cancel</button>' +
+            '</span>' +
+          '</div>' +
         '</div>' +
       '</div>'
     );
@@ -3520,6 +3558,20 @@
   }
 
   document.addEventListener('click', function (e) {
+    const incDel = e.target.closest('.row-income-del-btn');
+    if (incDel) {
+      e.preventDefault();
+      if (!confirm('Delete this income entry? This cannot be undone.')) return;
+      fetch(INCOME_DELETE_URL.replace('__PK__', incDel.dataset.incomeId), {
+        method: 'POST',
+        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
+      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
+        .then(function (d) {
+          if (d && d.success) { location.reload(); }
+          else { alert((d && d.message) || 'Could not delete.'); }
+        }).catch(function () { alert('Could not delete.'); });
+      return;
+    }
     const btn = e.target.closest('.row-entries-btn');
     if (btn) {
       e.preventDefault();
@@ -3540,7 +3592,8 @@
 
     if (e.target.classList.contains('entry-del-btn')) {
       if (!confirm('Delete this entry? This cannot be undone.')) return;
-      const url = (kind === 'expense') ? EXPENSE_DELETE_URL.replace(/\/0\/$/, '/' + id + '/') : null;
+      const url = (kind === 'expense') ? EXPENSE_DELETE_URL.replace(/\/0\/$/, '/' + id + '/')
+                : (kind === 'income') ? INCOME_DELETE_URL.replace('__PK__', id) : null;
       if (!url) return;
       fetch(url, {
         method: 'POST',
@@ -3559,6 +3612,23 @@
     }
     if (e.target.classList.contains('entry-cancel-btn')) {
       card.classList.remove('editing');
+      return;
+    }
+    if (e.target.classList.contains('entry-save-btn') && kind === 'income') {
+      const fd = new FormData();
+      fd.set('amount', card.querySelector('.ef-amount').value.trim());
+      fd.set('from_account', card.querySelector('.ef-from').value);
+      fd.set('to_account', card.querySelector('.ef-to').value);
+      fd.set('remarks', card.querySelector('.ef-remarks').value);
+      fetch(INCOME_UPDATE_URL.replace('__PK__', id), {
+        method: 'POST',
+        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
+        body: fd,
+      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
+        .then(function (d) {
+          if (d && d.success) { location.reload(); }
+          else { alert((d && d.message) || 'Could not save.'); }
+        }).catch(function () { alert('Could not save.'); });
       return;
     }
     if (e.target.classList.contains('entry-save-btn') && kind === 'expense') {
