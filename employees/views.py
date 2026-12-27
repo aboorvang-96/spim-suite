@@ -227,6 +227,7 @@ def employee_list(request):
     return render(request, 'employees/list.html', {
         'employees':           qs.filter(is_vehicle=False).exclude(employment_type='CONTRACT'),
         'vehicles':            qs.filter(is_vehicle=True),
+        'contract_employees':  qs.filter(is_vehicle=False, employment_type='CONTRACT'),
         'all_employees':       Employee.objects.filter(admin_id=admin_id).order_by('name'),
         'locations':           locations,
         'sites':               sites,
@@ -677,6 +678,7 @@ def employee_list_json(request):
             # Additive flag used by the attendance bulk table to group vehicle
             # rows under a "Vehicles" heading. Marking/saving is unaffected.
             'isVehicle':    bool(getattr(emp, 'is_vehicle', False)),
+            'isContract':   bool(emp.is_contract),
         })
     return JsonResponse({'employees': emp_list})
 
