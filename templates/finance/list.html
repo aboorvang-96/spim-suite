@@ -1017,7 +1017,7 @@
                                        finance.services.card_groups — so screen and per-card
                                        PDF/Excel never differ. Multi-entry dates show one row
                                        with summed category amounts; individual entries live
-                                       inside a hidden list on the row and open in a modal.
+                                       stay editable inline (a column with several records is locked).
                                     {% endcomment %}
                                     {% for r in group.entry_rows %}
                                     <tr class="account-detail-row site-month-row site-day-row site-date-row{% if r.entry_count > 1 %} site-multi-row{% endif %}"
@@ -1025,7 +1025,7 @@
                                         data-date="{{ r.date|date:'Y-m-d' }}"
                                         data-date-label="{{ r.date|date:'d M, Y' }}"
                                         data-entry-count="{{ r.entry_count }}"
-                                        {% if r.entry_count == 1 and r.expense_items %}{% with only=r.expense_items.0 %}data-pks="{{ only.id }}" data-expense-id="{{ only.id }}" data-expense-cat="{{ only.category }}" data-remarks="{{ only.remarks }}"{% endwith %}{% endif %}>
+                                        data-pks="{{ r.pks_csv }}" data-remarks="{{ r.expense_remarks }}">
                                         <td class="cell-date">{{ r.date|date:"d M, Y" }}</td>
                                         <td class="credit income-cell">{% if r.credit %}+₹{{ r.credit|floatformat:2 }}{% else %}—{% endif %}</td>
                                         <td class="income-cell">{{ r.from_accounts|default:"—" }}</td>
@@ -1037,49 +1037,10 @@
                                         {% endfor %}
                                         <td class="cell-remarks">{{ r.remarks|default:"—" }}</td>
                                         <td style="text-align:center;white-space:nowrap;">
-                                            {% if r.entry_count == 1 and r.expense_items %}
-                                            {% with only=r.expense_items.0 %}
-                                            <button type="button" class="btn-action-mini edit row-edit-btn"
-                                                    data-expense-id="{{ only.id }}"
-                                                    data-expense-cat="{{ only.category }}">Edit</button>
-                                            <button type="button" class="btn-action-mini delete row-day-delete-btn"
-                                                    data-expense-id="{{ only.id }}">Del</button>
-                                            {% endwith %}
-                                            {% elif r.entry_count == 1 and r.income_items %}
-                                            {% with only=r.income_items.0 %}
-                                            <button type="button" class="btn-action-mini edit row-entries-btn">Edit</button>
-                                            <button type="button" class="btn-action-mini delete row-income-del-btn"
-                                                    data-income-id="{{ only.id }}">Del</button>
-                                            <ul class="row-entries-list" hidden>
-                                                {% for inc in r.income_items %}
-                                                <li data-kind="income"
-                                                    data-id="{{ inc.id }}"
-                                                    data-amount="{{ inc.amount|stringformat:'s' }}"
-                                                    data-from="{{ inc.from_account }}"
-                                                    data-to="{{ inc.to_account }}"
-                                                    data-remarks="{{ inc.remarks }}"></li>
-                                                {% endfor %}
-                                            </ul>
-                                            {% endwith %}
-                                            {% else %}
-                                            <button type="button" class="btn-action-mini edit row-entries-btn">Edit</button>
-                                            <ul class="row-entries-list" hidden>
-                                                {% for e in r.expense_items %}
-                                                <li data-kind="expense"
-                                                    data-id="{{ e.id }}"
-                                                    data-amount="{{ e.amount|stringformat:'s' }}"
-                                                    data-category="{{ e.category }}"
-                                                    data-remarks="{{ e.remarks }}"></li>
-                                                {% endfor %}
-                                                {% for inc in r.income_items %}
-                                                <li data-kind="income"
-                                                    data-id="{{ inc.id }}"
-                                                    data-amount="{{ inc.amount|stringformat:'s' }}"
-                                                    data-from="{{ inc.from_account }}"
-                                                    data-to="{{ inc.to_account }}"
-                                                    data-remarks="{{ inc.remarks }}"></li>
-                                                {% endfor %}
-                                            </ul>
+                                            {# EDIT / DEL act on the DEBIT (expense) side only. #}
+                                            <button type="button" class="btn-action-mini edit row-edit-btn">Edit</button>
+                                            {% if r.pks_csv %}
+                                            <button type="button" class="btn-action-mini delete row-day-delete-btn">Del</button>
                                             {% endif %}
                                         </td>
                                     </tr>
@@ -1142,46 +1103,9 @@
                                         {% endif %}
                                         <td class="cell-remarks">{{ a.remarks|default:"—" }}</td>
                                         <td style="text-align:center;white-space:nowrap;">
-                                            {% if a.entry_count > 1 %}
-                                            <button type="button" class="btn-action-mini edit row-entries-btn">Edit</button>
-                                            <button type="button" class="btn-action-mini edit row-edit-btn">+ Add</button>
-                                            <ul class="row-entries-list" hidden>
-                                                {% for e in a.expense_items %}
-                                                <li data-kind="expense"
-                                                    data-id="{{ e.id }}"
-                                                    data-amount="{{ e.amount|stringformat:'s' }}"
-                                                    data-category="{{ e.category }}"
-                                                    data-remarks="{{ e.remarks }}"></li>
-                                                {% endfor %}
-                                                {% for inc in a.income_items %}
-                                                <li data-kind="income"
-                                                    data-id="{{ inc.id }}"
-                                                    data-amount="{{ inc.amount|stringformat:'s' }}"
-                                                    data-from="{{ inc.from_account }}"
-                                                    data-to="{{ inc.to_account }}"
-                                                    data-remarks="{{ inc.remarks }}"></li>
-                                                {% endfor %}
-                                            </ul>
-                                            {% elif a.only_expense %}
                                             <button type="button" class="btn-action-mini edit row-edit-btn">Edit</button>
+                                            {% if a.pks_csv %}
                                             <button type="button" class="btn-action-mini delete row-day-delete-btn">Del</button>
-                                            {% elif a.only_income %}
-                                            <button type="button" class="btn-action-mini edit row-edit-btn">+ Add</button>
-                                            <button type="button" class="btn-action-mini edit row-entries-btn">Edit</button>
-                                            <button type="button" class="btn-action-mini delete row-income-del-btn"
-                                                    data-income-id="{{ a.only_income.id }}">Del</button>
-                                            <ul class="row-entries-list" hidden>
-                                                {% for inc in a.income_items %}
-                                                <li data-kind="income"
-                                                    data-id="{{ inc.id }}"
-                                                    data-amount="{{ inc.amount|stringformat:'s' }}"
-                                                    data-from="{{ inc.from_account }}"
-                                                    data-to="{{ inc.to_account }}"
-                                                    data-remarks="{{ inc.remarks }}"></li>
-                                                {% endfor %}
-                                            </ul>
-                                            {% else %}
-                                            <button type="button" class="btn-action-mini edit row-edit-btn">+ Add</button>
                                             {% endif %}
                                         </td>
                                     </tr>
@@ -3417,240 +3341,4 @@
   })();
 </script>
 
-{# Entries popup — opens from the single-row Edit button on multi-entry dates. #}
-<div id="entriesModal" class="modal-overlay" style="display:none;">
-  <div class="modal-content" style="max-width:640px;">
-    <div class="modal-header">
-      <h3><span id="entriesModalTitle">Entries</span></h3>
-      <button type="button" class="modal-close" id="entriesModalClose" aria-label="Close">&times;</button>
-    </div>
-    <div id="entriesModalBody" style="padding:14px 18px;max-height:60vh;overflow:auto;">
-      <ul id="entriesModalList" style="list-style:none;margin:0;padding:0;"></ul>
-    </div>
-  </div>
-</div>
-<style>
-  #entriesModal.modal-overlay { position:fixed; inset:0; background:rgba(15,23,42,0.55); display:none; align-items:center; justify-content:center; z-index:9000; }
-  #entriesModal.modal-overlay.open { display:flex !important; }
-  #entriesModal .modal-content { background:#fff; border-radius:10px; width:100%; box-shadow:0 20px 50px rgba(0,0,0,0.3); }
-  #entriesModal .modal-header { display:flex; align-items:center; justify-content:space-between; padding:14px 18px; border-bottom:1px solid #e2e8f0; }
-  #entriesModal .modal-header h3 { margin:0; font-size:16px; font-weight:800; color:#0f172a; }
-  #entriesModal .modal-close { border:none; background:transparent; font-size:22px; cursor:pointer; color:#64748b; }
-  .entry-card { border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:10px; background:#f8fafc; }
-  .entry-card .row { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; font-size:12px; }
-  .entry-card .row b { color:#0f172a; font-weight:800; }
-  .entry-card .actions { display:flex; gap:6px; margin-left:auto; }
-  .entry-card input, .entry-card select { padding:4px 6px; font-size:12px; border:1px solid #cbd5e1; border-radius:4px; background:#fff; }
-  .entry-card.editing .static { display:none; }
-  .entry-card:not(.editing) .edit-form { display:none; }
-</style>
-<script>
-(function () {
-  const CSRF = '{{ csrf_token }}';
-  const EXPENSE_DELETE_URL = "{% url 'expenses:delete' 0 %}";
-  const EXPENSE_UPDATE_URL = "/expenses/entry/__PK__/update/";
-  const INCOME_DELETE_URL  = "/income/__PK__/delete/";
-  const INCOME_UPDATE_URL  = "/income/entry/__PK__/update/";
-  const CAT_CHOICES = [
-    ['food','Food'],['room','Room'],['diesel','Diesel'],
-    ['travel','Travel'],['ticket','Ticket'],['other','Other'],
-  ];
-  const modal = document.getElementById('entriesModal');
-  const modalList = document.getElementById('entriesModalList');
-  const modalTitle = document.getElementById('entriesModalTitle');
-
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-  }
-  function fmtMoney(n) {
-    const v = Number(n || 0);
-    return '₹' + v.toFixed(2);
-  }
-  function catOptions(current) {
-    return CAT_CHOICES.map(function (c) {
-      return '<option value="' + c[0] + '"' + (c[0] === current ? ' selected' : '') + '>' + c[1] + '</option>';
-    }).join('');
-  }
-  function renderEntry(li) {
-    const kind    = li.dataset.kind;
-    const id      = li.dataset.id;
-    const amount  = li.dataset.amount || '0';
-    const remarks = li.dataset.remarks || '';
-    if (kind === 'expense') {
-      const cat = (li.dataset.category || '').toLowerCase();
-      return (
-        '<div class="entry-card" data-kind="expense" data-id="' + esc(id) + '">' +
-          '<div class="row static">' +
-            '<span><b>-' + fmtMoney(amount) + '</b></span>' +
-            '<span>Category: <b>' + esc(cat || '—') + '</b></span>' +
-            '<span>Remarks: ' + esc(remarks || '—') + '</span>' +
-            '<span class="actions">' +
-              '<button type="button" class="btn-action-mini edit entry-edit-btn">Edit</button>' +
-              '<button type="button" class="btn-action-mini delete entry-del-btn">Del</button>' +
-            '</span>' +
-          '</div>' +
-          '<div class="edit-form">' +
-            '<div class="row">' +
-              '<label>Amount <input type="number" step="0.01" min="0.01" class="ef-amount" value="' + esc(amount) + '"></label>' +
-              '<label>Category <select class="ef-cat">' + catOptions(cat) + '</select></label>' +
-            '</div>' +
-            '<div class="row" style="margin-top:6px;">' +
-              '<label style="flex:1 1 100%;">Remarks <input type="text" class="ef-remarks" value="' + esc(remarks) + '" style="width:100%;"></label>' +
-            '</div>' +
-            '<div class="row" style="margin-top:6px;">' +
-              '<span class="actions">' +
-                '<button type="button" class="btn-action-mini edit entry-save-btn">Save</button>' +
-                '<button type="button" class="btn-action-mini entry-cancel-btn">Cancel</button>' +
-              '</span>' +
-            '</div>' +
-          '</div>' +
-        '</div>'
-      );
-    }
-    // income — edited inline here (amount / from / to / remarks)
-    return (
-      '<div class="entry-card" data-kind="income" data-id="' + esc(id) + '">' +
-        '<div class="row static">' +
-          '<span><b>+' + fmtMoney(amount) + '</b></span>' +
-          '<span>From: ' + esc(li.dataset.from || '—') + '</span>' +
-          '<span>To: ' + esc(li.dataset.to || '—') + '</span>' +
-          '<span>Remarks: ' + esc(remarks || '—') + '</span>' +
-          '<span class="actions">' +
-            '<button type="button" class="btn-action-mini edit entry-edit-btn">Edit</button>' +
-            '<button type="button" class="btn-action-mini delete entry-del-btn">Del</button>' +
-          '</span>' +
-        '</div>' +
-        '<div class="edit-form">' +
-          '<div class="row">' +
-            '<label>Amount <input type="number" step="0.01" min="0.01" class="ef-amount" value="' + esc(amount) + '"></label>' +
-            '<label>From <input type="text" class="ef-from" value="' + esc(li.dataset.from || '') + '"></label>' +
-            '<label>To <input type="text" class="ef-to" value="' + esc(li.dataset.to || '') + '"></label>' +
-          '</div>' +
-          '<div class="row" style="margin-top:6px;">' +
-            '<label style="flex:1 1 100%;">Remarks <input type="text" class="ef-remarks" value="' + esc(remarks) + '" style="width:100%;"></label>' +
-          '</div>' +
-          '<div class="row" style="margin-top:6px;">' +
-            '<span class="actions">' +
-              '<button type="button" class="btn-action-mini edit entry-save-btn">Save</button>' +
-              '<button type="button" class="btn-action-mini entry-cancel-btn">Cancel</button>' +
-            '</span>' +
-          '</div>' +
-        '</div>' +
-      '</div>'
-    );
-  }
-
-  function openEntries(row) {
-    const label = row.dataset.dateLabel || row.dataset.date || 'Entries';
-    modalTitle.textContent = 'Entries · ' + label;
-    const items = row.querySelectorAll('.row-entries-list > li');
-    modalList.innerHTML = Array.prototype.map.call(items, function (li) {
-      return '<li>' + renderEntry(li) + '</li>';
-    }).join('');
-    modal.classList.add('open');
-    modal.style.display = 'flex';
-  }
-  function closeEntries() {
-    modal.classList.remove('open');
-    modal.style.display = 'none';
-  }
-
-  document.addEventListener('click', function (e) {
-    const incDel = e.target.closest('.row-income-del-btn');
-    if (incDel) {
-      e.preventDefault();
-      if (!confirm('Delete this income entry? This cannot be undone.')) return;
-      fetch(INCOME_DELETE_URL.replace('__PK__', incDel.dataset.incomeId), {
-        method: 'POST',
-        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
-      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
-        .then(function (d) {
-          if (d && d.success) { location.reload(); }
-          else { alert((d && d.message) || 'Could not delete.'); }
-        }).catch(function () { alert('Could not delete.'); });
-      return;
-    }
-    const btn = e.target.closest('.row-entries-btn');
-    if (btn) {
-      e.preventDefault();
-      openEntries(btn.closest('tr'));
-      return;
-    }
-    if (e.target.id === 'entriesModalClose' || e.target === modal) {
-      closeEntries();
-      return;
-    }
-  });
-
-  modalList.addEventListener('click', function (e) {
-    const card = e.target.closest('.entry-card');
-    if (!card) return;
-    const kind = card.dataset.kind;
-    const id   = card.dataset.id;
-
-    if (e.target.classList.contains('entry-del-btn')) {
-      if (!confirm('Delete this entry? This cannot be undone.')) return;
-      const url = (kind === 'expense') ? EXPENSE_DELETE_URL.replace(/\/0\/$/, '/' + id + '/')
-                : (kind === 'income') ? INCOME_DELETE_URL.replace('__PK__', id) : null;
-      if (!url) return;
-      fetch(url, {
-        method: 'POST',
-        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
-      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
-        .then(function (d) {
-          if (d && d.success) { location.reload(); }
-          else { alert((d && d.message) || 'Could not delete.'); }
-        }).catch(function () { alert('Could not delete.'); });
-      return;
-    }
-
-    if (e.target.classList.contains('entry-edit-btn')) {
-      card.classList.add('editing');
-      return;
-    }
-    if (e.target.classList.contains('entry-cancel-btn')) {
-      card.classList.remove('editing');
-      return;
-    }
-    if (e.target.classList.contains('entry-save-btn') && kind === 'income') {
-      const fd = new FormData();
-      fd.set('amount', card.querySelector('.ef-amount').value.trim());
-      fd.set('from_account', card.querySelector('.ef-from').value);
-      fd.set('to_account', card.querySelector('.ef-to').value);
-      fd.set('remarks', card.querySelector('.ef-remarks').value);
-      fetch(INCOME_UPDATE_URL.replace('__PK__', id), {
-        method: 'POST',
-        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
-        body: fd,
-      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
-        .then(function (d) {
-          if (d && d.success) { location.reload(); }
-          else { alert((d && d.message) || 'Could not save.'); }
-        }).catch(function () { alert('Could not save.'); });
-      return;
-    }
-    if (e.target.classList.contains('entry-save-btn') && kind === 'expense') {
-      const amt  = card.querySelector('.ef-amount').value.trim();
-      const cat  = card.querySelector('.ef-cat').value;
-      const rem  = card.querySelector('.ef-remarks').value;
-      const fd = new FormData();
-      fd.set('amount', amt);
-      fd.set('expense_category', cat);
-      fd.set('description', rem);
-      fetch(EXPENSE_UPDATE_URL.replace('__PK__', id), {
-        method: 'POST',
-        headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
-        body: fd,
-      }).then(function (r) { return r.json().catch(function(){ return { success: r.ok }; }); })
-        .then(function (d) {
-          if (d && d.success) { location.reload(); }
-          else { alert((d && d.message) || 'Could not save.'); }
-        }).catch(function () { alert('Could not save.'); });
-      return;
-    }
-  });
-})();
-</script>
 {% endblock %}

@@ -141,6 +141,17 @@ def group_card_rows(expense_entries=None, income_entries=None):
         g['to_accounts']   = _comma_join_distinct(g.pop('to_accounts_raw'))
         g['remarks']       = _comma_join_distinct(g.pop('remarks_raw'))
         g['entry_count']   = len(g['expense_items']) + len(g['income_items'])
+        # Expense-side identity of the row, used by the inline debit editor
+        # (never includes income): ids to delete, and the expense remarks
+        # exactly as save_expense_day compares them (orig_remarks).
+        g['pks_csv'] = ','.join(
+            str(x['id']) for x in g['expense_items'] if x.get('id') is not None)
+        _seen = []
+        for x in g['expense_items']:
+            r = (x['remarks'] or '').strip()
+            if r and r not in _seen:
+                _seen.append(r)
+        g['expense_remarks'] = ' | '.join(_seen)
         # Template-friendly ordered list of category cells.
         g['cat_list'] = [
             {
@@ -157,15 +168,6 @@ def group_card_rows(expense_entries=None, income_entries=None):
     additional = _finalize(add_slot)
     additional['is_additional'] = True
     additional['label'] = 'Additional'
-    additional['pks_csv'] = ','.join(
-        str(x['id']) for x in additional['expense_items'] if x.get('id') is not None)
-    _seen_rem = []
-    for x in additional['expense_items']:
-        r = (x['remarks'] or '').strip()
-        if r and r not in _seen_rem:
-            _seen_rem.append(r)
-    # Same string the dated rows use for data-remarks round-tripping.
-    additional['expense_remarks'] = ' | '.join(_seen_rem)
     if len(additional['expense_items']) == 1:
         additional['only_expense'] = additional['expense_items'][0]
     if len(additional['income_items']) == 1:
