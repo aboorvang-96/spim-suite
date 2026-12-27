@@ -97,6 +97,9 @@ def index(request):
             # The Monthly Attendance Register's new Vehicle download reads
             # this flag to pick its row pool; marking/saving is unaffected.
             'isVehicle':  bool(getattr(emp, 'is_vehicle', False)),
+            # Contract Employees are listed in their own section; marking and
+            # calculations are identical to regular employees.
+            'isContract': bool(emp.is_contract),
         })
 
     # Read-only Projects registry for the Add-Machine modal's site dropdown

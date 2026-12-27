@@ -1436,14 +1436,20 @@ function loadBulkAttendanceTable() {
     // server returns employees name-ordered). "Employees" header shows only
     // when vehicles also exist; "Vehicles" header is omitted when there are
     // none — no empty headings.
-    const people   = targetEmps.filter(e => !e.isVehicle);
-    const vehicles = targetEmps.filter(e => e.isVehicle);
+    const people    = targetEmps.filter(e => !e.isVehicle && !e.isContract);
+    const vehicles  = targetEmps.filter(e => e.isVehicle);
+    const contracts = targetEmps.filter(e => e.isContract && !e.isVehicle);
 
-    if (people.length && vehicles.length) appendGroupHeader('Employees');
+    if (people.length && (vehicles.length || contracts.length)) appendGroupHeader('Employees');
     people.forEach(appendEmpRow);
     if (vehicles.length) {
         appendGroupHeader('Vehicles');
         vehicles.forEach(appendEmpRow);
+    }
+    // Contract Employees: separate section under Vehicles, same row UX.
+    if (contracts.length) {
+        appendGroupHeader('Contract Employees');
+        contracts.forEach(appendEmpRow);
     }
 
     applyAttendanceLocks();  // lock already-marked rows for the selected date
@@ -4052,7 +4058,7 @@ function _buildRegisterMatrix(cycle, opts) {
     const employees = loadEmployees().filter(function(e) {
         const isVeh = !!e.isVehicle;
         if (scope === 'vehicles') return isVeh;
-        if (scope === 'employees') return !isVeh;
+        if (scope === 'employees') return !isVeh && !e.isContract;
         return true;  // 'all' / unknown → no filter
     });
     let records = loadAttendance().filter(r => r.date >= fromDate && r.date <= toDate);

@@ -577,7 +577,7 @@
         document.getElementById('st-net').innerText = '₹' + stats.total_net_payable.toLocaleString();
         const _inr2 = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const _splitEl = document.getElementById('st-net-split');
-        if (_splitEl) _splitEl.innerText = 'Employees: ' + _inr2(stats.total_payout_employees) + ' · Vehicles: ' + _inr2(stats.total_payout_vehicles);
+        if (_splitEl) _splitEl.innerText = 'Employees: ' + _inr2(stats.total_payout_employees) + ' · Vehicles: ' + _inr2(stats.total_payout_vehicles) + ' · Contract: ' + _inr2(stats.total_payout_contract);
         document.getElementById('st-ot').innerText = '₹' + stats.total_ot.toLocaleString();
         document.getElementById('st-adv').innerText = '₹' + stats.total_advance.toLocaleString();
         document.getElementById('st-ded').innerText = '₹' + stats.total_deductions.toLocaleString();
@@ -667,19 +667,26 @@
 
         // Partition into people vs vehicles (order within each group is
         // preserved from salaryData, which the server sorts by name).
-        const people   = salaryData.filter(s => !s.is_vehicle);
-        const vehicles = salaryData.filter(s => s.is_vehicle);
+        const people    = salaryData.filter(s => !s.is_vehicle && !s.is_contract);
+        const vehicles  = salaryData.filter(s => s.is_vehicle);
+        const contracts = salaryData.filter(s => s.is_contract && !s.is_vehicle);
 
         let html = '';
         // "Employees" header only when there are also vehicles to separate from
         // (a plain single list keeps its original headerless look otherwise).
-        if (people.length && vehicles.length) html += buildGroupHeader('Employees');
+        if (people.length && (vehicles.length || contracts.length)) html += buildGroupHeader('Employees');
         people.forEach(s => { html += buildSalaryRow(s); });
 
         // Vehicles header hidden entirely when there are no vehicles.
         if (vehicles.length) {
             html += buildGroupHeader('Vehicles', _VEH_BTNS);
             vehicles.forEach(s => { html += buildSalaryRow(s); });
+        }
+
+        // Contract Employees: own section under Vehicles, identical rows.
+        if (contracts.length) {
+            html += buildGroupHeader('Contract Employees');
+            contracts.forEach(s => { html += buildSalaryRow(s); });
         }
 
         tbody.insertAdjacentHTML('beforeend', html);

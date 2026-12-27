@@ -33,19 +33,25 @@ def _sync_employee_location(employee, user):
         LocationSite.objects.create(admin_id=admin_id, name=combined, created_by=user)
 
 
-def _generate_employee_id(admin_id):
-    """Return the next available SPIMXXX employee ID for the given tenant."""
+def _generate_employee_id(admin_id, employment_type='REGULAR'):
+    """Return the next available employee ID for the given tenant.
+
+    REGULAR -> SPIMxxx, CONTRACT -> CONxxx. The two sequences are
+    independent: max existing number with that prefix + 1, zero-padded to 3
+    digits (it widens by itself past 999).
+    """
+    prefix = 'CON' if employment_type == 'CONTRACT' else 'SPIM'
     existing_ids = Employee.objects.filter(admin_id=admin_id).values_list('employee_id', flat=True)
     max_num = 0
     for eid in existing_ids:
-        if eid and eid.upper().startswith('SPIM'):
+        if eid and eid.upper().startswith(prefix):
             try:
-                num = int(eid[4:])
+                num = int(eid[len(prefix):])
                 if num > max_num:
                     max_num = num
             except (ValueError, IndexError):
                 pass
-    return f"SPIM{(max_num + 1):03d}"
+    return f"{prefix}{(max_num + 1):03d}"
 
 
 def _apply_role_level_salary(employee, admin_id, force=False):
@@ -219,7 +225,7 @@ def employee_list(request):
     # One-shot prefill for the Add Employee modal after a validation error.
     add_prefill = request.session.pop('add_employee_prefill', None)
     return render(request, 'employees/list.html', {
-        'employees':           qs.filter(is_vehicle=False),
+        'employees':           qs.filter(is_vehicle=False).exclude(employment_type='CONTRACT'),
         'vehicles':            qs.filter(is_vehicle=True),
         'all_employees':       Employee.objects.filter(admin_id=admin_id).order_by('name'),
         'locations':           locations,
@@ -229,6 +235,7 @@ def employee_list(request):
         'site_f':              site_f,
         'location_sites_json': _location_sites_json(request.user),
         'next_employee_id':    _generate_employee_id(admin_id),
+        'next_contract_employee_id': _generate_employee_id(admin_id, 'CONTRACT'),
         'preview_password':    _generate_app_password(),
         # Global masters — consumed by the four <datalist>s in the template.
         'master_roles':        _dedup_sorted(role_pool),
@@ -249,12 +256,19 @@ def add_employee(request):
             employee.created_by = request.user
             employee.admin_id = admin_id
 
+            # Employment Type (Regular default). A Contract employee is
+            # never a Vehicle and gets a CONxxx id.
+            emp_type = 'CONTRACT' if (request.POST.get('employment_type') or '').upper() == 'CONTRACT' else 'REGULAR'
+            employee.employment_type = emp_type
+            if emp_type == 'CONTRACT':
+                employee.is_vehicle = False
+
             # Auto-generate Employee ID if blank, ensure uniqueness
             emp_id = (employee.employee_id or '').strip()
             if not emp_id:
-                emp_id = _generate_employee_id(admin_id)
+                emp_id = _generate_employee_id(admin_id, emp_type)
             while Employee.objects.filter(admin_id=admin_id, employee_id=emp_id).exists():
-                emp_id = _generate_employee_id(admin_id)
+                emp_id = _generate_employee_id(admin_id, emp_type)
             employee.employee_id = emp_id
 
             # Auto-generate Mobile App Password if blank.
@@ -746,7 +760,7 @@ def salary_management(request, pk):
     })
 
 
-def compute_cycle_salary_total(admin_id, cycle_start, cycle_end, is_vehicle=None):
+def compute_cycle_salary_total(admin_id, cycle_start, cycle_end, is_vehicle=None, contract=None):
     """Actual salary accrual for a cycle, matching the Salary Report PDF.
 
     Iterates every Employee for the tenant, computes per-employee
@@ -766,6 +780,12 @@ def compute_cycle_salary_total(admin_id, cycle_start, cycle_end, is_vehicle=None
     queryset = Employee.objects.filter(admin_id=admin_id)
     if is_vehicle is not None:
         queryset = queryset.filter(is_vehicle=is_vehicle)
+    # contract=True -> only Contract Employees; False -> everyone except them.
+    # None (default) leaves the queryset untouched.
+    if contract is True:
+        queryset = queryset.filter(employment_type='CONTRACT', is_vehicle=False)
+    elif contract is False:
+        queryset = queryset.exclude(employment_type='CONTRACT', is_vehicle=False)
     total = Decimal('0')
     for e in queryset:
         salary_record = e.salary_history.filter(
@@ -1019,6 +1039,8 @@ def salary_dashboard(request):
                 # Additive flag consumed by renderTable() to group vehicle rows
                 # under a "Vehicles" section header. Does not change any amount.
                 'is_vehicle': bool(getattr(e, 'is_vehicle', False)),
+                # Contract Employees get their own "Contract Employees" section.
+                'is_contract': bool(e.is_contract),
                 'salary_is_custom_override': bool(e.salary_is_custom_override),
                 'gross_salary': gross_base + ot, # simplified gross
                 'advance_pay': advance,
@@ -1056,7 +1078,8 @@ def salary_dashboard(request):
         from accounts.date_utils import today_ist as _kpi_today
         _kc = _kpi_get_cycle(_kpi_today())
         total_net = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end']))
-        total_net_employees = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end'], is_vehicle=False))
+        total_net_employees = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end'], is_vehicle=False, contract=False))
+        total_net_contract = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end'], contract=True))
         total_net_vehicles = float(compute_cycle_salary_total(admin_id, _kc['start'], _kc['end'], is_vehicle=True))
 
         return JsonResponse({
@@ -1067,6 +1090,7 @@ def salary_dashboard(request):
                 'total_net_payable': total_net,
                 'total_payout_employees': total_net_employees,
                 'total_payout_vehicles': total_net_vehicles,
+                'total_payout_contract': total_net_contract,
                 'total_deductions': total_ded,
                 'total_ot': total_ot,
                 'total_advance': total_advance,
@@ -1173,6 +1197,10 @@ def _salary_report_response(request, is_vehicle=False, fmt=None):
 
     admin_id = get_admin_id(request.user)
     queryset = Employee.objects.filter(admin_id=admin_id, is_vehicle=is_vehicle).order_by('name')
+    if not is_vehicle:
+        # Contract Employees have their own section; keep this report to
+        # regular employees exactly as before.
+        queryset = queryset.exclude(employment_type='CONTRACT')
     if f_location:
         queryset = queryset.filter(location=f_location)
     if f_site:

@@ -51,6 +51,40 @@ def _attendance_qualified_emps(emps, on_date):
         or att_map[e.pk] in _WORKING_ATTENDANCE_STATUSES
     ]
 
+def _validate_contract_entry(admin_id, entry_date, location, employee_ids, work_details):
+    """Projects rules for Contract Employees (Regular employees: no change).
+
+    * A row whose employees are ALL contract carries no work details.
+    * Every contract employee on a row must be marked present/half-day in
+      Attendance on that date, on THIS machine (which fixes the site too).
+    Raises ValueError with a user-facing message.
+    """
+    if not employee_ids:
+        return
+    emps = list(Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id))
+    contract = [e for e in emps if e.is_contract]
+    if not contract:
+        return
+    if len(contract) == len(emps) and (work_details or '').strip():
+        raise ValueError('Work details are not used for contract employees.')
+    from attendance.models import AttendanceRecord     # deferred: circular safety
+    from attendance.services import _WORKING_STATUSES
+    att = {
+        r['employee_id']: r for r in AttendanceRecord.objects.filter(
+            admin_id=admin_id, date=entry_date, employee_id__in=[e.pk for e in contract],
+            status__in=_WORKING_STATUSES,
+        ).values('employee_id', 'machine_id')
+    }
+    for e in contract:
+        rec = att.get(e.pk)
+        if rec is None:
+            raise ValueError(f'{e.name}: mark attendance first (contract employees can be logged only on '
+                             f'the site and machine they are marked present at).')
+        if location is None or rec['machine_id'] != location.pk:
+            raise ValueError(f'{e.name} is marked present on a different site/machine on '
+                             f'{entry_date:%d-%m-%Y}. Use the machine from attendance.')
+
+
 # ─── Tenant-scoping helpers (Project / Task) ────────────────────────────────
 # Project and Task both have an admin_id column on the DB (added by
 # migration 0002). Admins see every project/task in their own org;
@@ -169,7 +203,7 @@ def work_log_dashboard(request):
     # Flat lists — still needed for the Work Summary tab, exports, and
     # legacy autocomplete of statuses.
     machines     = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name', 'site__name'))
-    employees    = list(Employee.objects.filter(admin_id=admin_id, status='active').values('id', 'employee_id', 'name'))
+    employees    = list(Employee.objects.filter(admin_id=admin_id, status='active').values('id', 'employee_id', 'name', 'employment_type'))
     statuses     = list(WorkStatus.objects.filter(admin_id=admin_id).values('id', 'name'))
 
     # 3-level tree for the Daily Work Log tab: Client → Site → Machines.
@@ -442,7 +476,7 @@ def _work_log_json(request, admin_id):
         Employee.objects
         .filter(admin_id=admin_id)
         .filter(Q(status='active') | Q(pk__in=shown_emp_ids))
-        .values('id', 'employee_id', 'name')
+        .values('id', 'employee_id', 'name', 'employment_type')
     )
     sites = list(
         WorkLog.objects.filter(admin_id=admin_id)
@@ -461,6 +495,9 @@ def _work_log_json(request, admin_id):
         'visible_machine_ids': sorted(used_machine_ids & set(machine_info)),
         'no_machine_sites':    no_machine_sites,
         'attendance_count':    len(att_rows),
+        # employee id -> machine id they are marked present at on the date;
+        # contract employees may only be picked on that machine.
+        'contract_machine':    {str(r['employee_id']): r['machine_id'] for r in working_rows if r['machine_id']},
     })
 
 
@@ -750,6 +787,9 @@ def work_log_upsert(request):
                 'error': f'Employee count ({len(employee_ids)}) exceeds TMP limit ({tmp}).',
             })
 
+        # Contract Employees: no work details; site + machine from attendance.
+        _validate_contract_entry(admin_id, entry_date, location, employee_ids, work_details)
+
         # Machine + date lock: once an entry exists and is locked, block
         # further save/edit until the admin explicitly unlocks it.
         existing = WorkLog.objects.filter(
@@ -829,6 +869,9 @@ def _upsert_one_worklog(row_data, admin_id, user):
         raise ValueError(
             f'Employee count ({len(employee_ids)}) exceeds TMP limit ({tmp}).'
         )
+
+    # Contract Employees: no work details; site + machine from attendance.
+    _validate_contract_entry(admin_id, entry_date, location, employee_ids, work_details)
 
     existing = WorkLog.objects.filter(
         admin_id=admin_id, date=date_str, location=location,

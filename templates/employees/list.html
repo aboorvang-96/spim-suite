@@ -404,6 +404,17 @@ async function addMasterValue(kind) {
                             <input type="text" name="employee_id" id="empAddEmpId" class="form-input w-full h-45 border-slate-200 rounded-10 font-mono" placeholder="e.g. SPIM001" title="Employee ID — auto-generated, editable">
                         </div>
                     </div>
+                    <!-- Employment Type: drives the ID series (SPIMxxx / CONxxx) -->
+                    <div class="grid grid-cols-1 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Employment Type <span class="text-red-500">*</span></label>
+                            <select name="employment_type" id="empAddType" required
+                                    class="form-input w-full h-45 border-slate-200 rounded-10" onchange="onEmploymentTypeChange(this.value)">
+                                <option value="REGULAR" selected>Regular Employee</option>
+                                <option value="CONTRACT">Contract Employee</option>
+                            </select>
+                        </div>
+                    </div>
                     <!-- Row 2: Role | Level (real dropdowns with + Add New) -->
                     <div class="grid grid-cols-2 gap-4">
                         <div class="form-group">
@@ -460,7 +471,7 @@ async function addMasterValue(kind) {
                         </div>
                     </div>
                     <!-- Row 5: Vehicle flag -->
-                    <div class="grid grid-cols-1 gap-4">
+                    <div class="grid grid-cols-1 gap-4" id="empAddVehicleRow">
                         <div class="form-group">
                             <label class="form-label font-semibold text-slate-700 flex items-center gap-2" style="cursor:pointer;">
                                 <input type="checkbox" name="is_vehicle" value="on" class="form-checkbox" style="width:16px;height:16px;">
@@ -610,8 +621,26 @@ async function addMasterValue(kind) {
             // Pre-fill auto-generated Employee ID and Password (server-generated, user-editable)
             const empIdField = document.getElementById('empAddEmpId');
             const pwdField   = document.getElementById('empAddPassword');
-            if (empIdField && !empIdField.value) empIdField.value = '{{ next_employee_id }}';
+            if (empIdField && !empIdField.value) empIdField.value = _nextIdFor(document.getElementById('empAddType') ? document.getElementById('empAddType').value : 'REGULAR');
+            if (empIdField) empIdField.dataset.auto = empIdField.value;
             if (pwdField   && !pwdField.value)   pwdField.value   = '{{ preview_password }}';
+        }
+    }
+    const NEXT_IDS = { REGULAR: '{{ next_employee_id }}', CONTRACT: '{{ next_contract_employee_id }}' };
+    function _nextIdFor(type) { return NEXT_IDS[type] || NEXT_IDS.REGULAR; }
+    // Flip the ID preview the moment Employment Type changes. A hand-typed ID
+    // is left alone; only the auto-generated one is swapped.
+    function onEmploymentTypeChange(type) {
+        const f = document.getElementById('empAddEmpId');
+        if (f && (!f.value || f.value === f.dataset.auto)) {
+            f.value = _nextIdFor(type);
+            f.dataset.auto = f.value;
+        }
+        if (f) f.placeholder = 'e.g. ' + (type === 'CONTRACT' ? 'CON001' : 'SPIM001');
+        const vr = document.getElementById('empAddVehicleRow');
+        if (vr) {
+            vr.style.display = (type === 'CONTRACT') ? 'none' : '';
+            if (type === 'CONTRACT') { const cb = vr.querySelector('input[type=checkbox]'); if (cb) cb.checked = false; }
         }
     }
     function closeModal(id) {
@@ -621,8 +650,10 @@ async function addMasterValue(kind) {
             // Clear generated fields so fresh values load on next open
             const empIdField = document.getElementById('empAddEmpId');
             const pwdField   = document.getElementById('empAddPassword');
-            if (empIdField) empIdField.value = '';
+            if (empIdField) { empIdField.value = ''; empIdField.dataset.auto = ''; }
             if (pwdField)   pwdField.value   = '';
+            const typeSel = document.getElementById('empAddType');
+            if (typeSel) { typeSel.value = 'REGULAR'; onEmploymentTypeChange('REGULAR'); }
             resetSteps();
         }
     }

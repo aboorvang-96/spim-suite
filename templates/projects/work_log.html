@@ -715,6 +715,26 @@
 // ── Server-side initial data ───────────────────────────────────────────────
 let machinesList  = {{ machines_json|safe }};
 let employeesList = {{ employees_json|safe }};
+// Contract Employees (Projects rules): no work details; selectable only on the
+// machine they are marked present at in Attendance for the shown date.
+let contractMachine = {};
+function isContractEmp(id) {
+    const e = employeesList.find(x => x.id === Number(id));
+    return !!e && e.employment_type === 'CONTRACT';
+}
+function rowIsContractOnly(locId) {
+    const ids = getSelectedEmpIds(locId);
+    return ids.length > 0 && ids.every(isContractEmp);
+}
+function syncWdVisibility(locId) {
+    const wrap = document.getElementById(`wd-wrap-${locId}`);
+    const note = document.getElementById(`wd-note-${locId}`);
+    if (!wrap) return;
+    const c = rowIsContractOnly(locId);
+    wrap.style.display = c ? 'none' : '';
+    if (note) note.style.display = c ? '' : 'none';
+    if (c) { const i = document.getElementById(`wd-${locId}`); if (i) i.value = ''; }
+}
 let statusesList  = {{ statuses_json|safe }};   // legacy WorkStatus list — no longer surfaced in UI
 let treeData      = {{ tree_json|safe }};        // [{id, name, sites:[{id, name, machines:[...]}], site_count}]
 let clientsList   = {{ clients_json|safe }};     // flat: [{id, name}]
@@ -836,7 +856,10 @@ function buildEmpDropdown(locId, empIds, tmp) {
     if (!employeesList.length) {
         listHtml = `<div class="emp-dd-empty">No active employees found.</div>`;
     } else {
-        listHtml = employeesList.map(e => {
+        listHtml = employeesList.filter(e => {
+            if (e.employment_type !== 'CONTRACT') return true;
+            return (empIds || []).map(Number).includes(e.id) || contractMachine[String(e.id)] === Number(locId);
+        }).map(e => {
             const checked = (empIds || []).map(Number).includes(e.id);
             return `<label class="emp-dd-item${checked ? ' selected' : ''}" id="emp-item-${locId}-${e.id}">
                 <input type="checkbox" value="${e.id}" ${checked ? 'checked' : ''}
@@ -931,6 +954,7 @@ function onEmpCheck(locId, empId, checked) {
     const itemEl = document.getElementById(`emp-item-${locId}-${empId}`);
     if (itemEl) itemEl.classList.toggle('selected', sel.has(empId));
     updateEmpDisplay(locId);
+    syncWdVisibility(locId);
     if (lmEl && (!tmp || sel.size <= tmp)) lmEl.style.display = 'none';
 }
 
@@ -1140,7 +1164,8 @@ function renderMachineRow(m, dateVal, siteId) {
                 value="${entryDate}" max="${TODAY_ISO}" title="Past/today only" ${dis}>
         </td>
         <td>
-            <div class="wd-ac-wrap" id="wd-wrap-${m.id}">
+            <span id="wd-note-${m.id}" style="${(empIds.length && empIds.map(Number).every(isContractEmp)) ? '' : 'display:none;'}color:#94a3b8;font-size:.72rem;">Not required (contract)</span>
+            <div class="wd-ac-wrap" id="wd-wrap-${m.id}" style="${(empIds.length && empIds.map(Number).every(isContractEmp)) ? 'display:none;' : ''}">
                 <input type="text" class="wd-ac-input" id="wd-${m.id}"
                     value="${escAttr(workDet)}" placeholder="Type work details…" autocomplete="off"
                     oninput="dirtyRows.add(${m.id});onWdInput(${m.id})"
@@ -1781,6 +1806,7 @@ async function loadLogForDate() {
         visibleMachineIds = new Set(data.visible_machine_ids || []);
         (data.prefill || []).forEach(e => visibleMachineIds.add(e.location_id));
         noMachineSites    = data.no_machine_sites || {};
+        contractMachine   = data.contract_machine || {};
         attendanceCount   = data.attendance_count || 0;
 
         syncSummaryLocationDropdown(data.locations || machinesList);

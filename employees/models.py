@@ -82,6 +82,18 @@ class Employee(models.Model):
     # Backfilled from the Indian vehicle-registration regex in migration 0014;
     # admins can toggle it per-row via the Add/Edit form thereafter.
     is_vehicle       = models.BooleanField(default=False, db_index=True)
+    # Employment Type. REGULAR (default) keeps every existing flow untouched.
+    # CONTRACT employees get CONxxx ids and are listed in their own
+    # "Contract Employees" section in Attendance and Salary; their attendance
+    # and salary maths are identical to regular employees. A contract
+    # employee is never a Vehicle.
+    EMPLOYMENT_TYPE_CHOICES = (
+        ('REGULAR',  'Regular Employee'),
+        ('CONTRACT', 'Contract Employee'),
+    )
+    employment_type  = models.CharField(
+        max_length=10, choices=EMPLOYMENT_TYPE_CHOICES, default='REGULAR', db_index=True,
+    )
     fixed_allowance  = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     joining_date     = models.DateField(blank=True, null=True)
     status           = models.CharField(max_length=15, choices=STATUS, default='active')
@@ -113,6 +125,10 @@ class Employee(models.Model):
 
     def __str__(self):
         return self.name
+
+    @property
+    def is_contract(self):
+        return self.employment_type == 'CONTRACT' and not self.is_vehicle
 
     @property
     def has_bank_details(self):
