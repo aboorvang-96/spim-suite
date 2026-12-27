@@ -497,6 +497,18 @@ async function addMasterValue(kind) {
                         </div>
                         <div class="flex-1 h-px bg-slate-100 ml-3"></div>
                     </div>
+                    <!-- Employment Type: drives the ID series (SPIMxxx / CONxxx) -->
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Employment Type <span class="text-red-500">*</span></label>
+                            <select name="employment_type" id="empAddType" required
+                                    class="form-input w-full h-45 border-slate-200 rounded-10" onchange="onEmploymentTypeChange(this.value)">
+                                <option value="REGULAR" selected>Regular Employee</option>
+                                <option value="CONTRACT">Contract Employee</option>
+                            </select>
+                        </div>
+                        <div></div>
+                    </div>
                     <!-- Row 1: Name | Employee ID -->
                     <div class="grid grid-cols-2 gap-4">
                         <div class="form-group">
@@ -506,17 +518,6 @@ async function addMasterValue(kind) {
                         <div class="form-group">
                             <label class="form-label font-semibold text-slate-700 mb-1.5 block">Employee ID <small class="text-slate-400">(auto-generated)</small></label>
                             <input type="text" name="employee_id" id="empAddEmpId" class="form-input w-full h-45 border-slate-200 rounded-10 font-mono" placeholder="e.g. SPIM001" title="Employee ID — auto-generated, editable">
-                        </div>
-                    </div>
-                    <!-- Employment Type: drives the ID series (SPIMxxx / CONxxx) -->
-                    <div class="grid grid-cols-1 gap-4">
-                        <div class="form-group">
-                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Employment Type <span class="text-red-500">*</span></label>
-                            <select name="employment_type" id="empAddType" required
-                                    class="form-input w-full h-45 border-slate-200 rounded-10" onchange="onEmploymentTypeChange(this.value)">
-                                <option value="REGULAR" selected>Regular Employee</option>
-                                <option value="CONTRACT">Contract Employee</option>
-                            </select>
                         </div>
                     </div>
                     <!-- Row 2: Role | Level (real dropdowns with + Add New) -->
