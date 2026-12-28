@@ -1826,10 +1826,8 @@ async function _createMachineForRowImpl(itemEl, name, siteId) {
         try { result = await res.json(); }
         catch (e) { result = { success: false, error: 'Server returned an unexpected response (HTTP ' + res.status + ').' }; }
         // Only a SUCCESS response carries a machine that belongs to this
-        // site. A failure with an `id` means the name already exists under a
-        // DIFFERENT site (MachineLocation is unique per tenant by name) —
-        // that machine must NOT be linked to this row (it was before, which
-        // made the later save fail with a site mismatch). Show the reason.
+        // site. Never link a machine from a failed response. (The same name
+        // may exist under other sites — it is created separately here.)
         if (result.success && result.id) {
             const id = result.id;
             input.value  = result.name || name;
@@ -1868,7 +1866,8 @@ async function _autoLinkTypedMachine(tr) {
     const siteId    = parseInt(tr.querySelector('.row-site-id')?.value) || null;
     const siteLabel = (tr.querySelector('.row-clientsite')?.value || '').trim();
     // Same name can exist under several sites: only an exact match UNDER THE
-    // ROW'S SITE is linked. A match at another site is never guessed.
+    // ROW'S SITE is linked; if none exists, an admin's Save creates it under
+    // this site. A match at another site is never guessed or reassigned.
     if (!siteId) {
         return 'Machine "' + name + '" has no site. Pick the machine from the list (it sets the site), or pick a site first.';
     }
@@ -1883,6 +1882,31 @@ async function _autoLinkTypedMachine(tr) {
             if (hidden) hidden.value = String(m.id);
             input.value = m.name;
             return '';
+        }
+        if (IS_ADMIN) {
+            // Not saved under this site yet (it may exist under other sites —
+            // that is a different machine). Create it here; the add endpoint
+            // is idempotent per (site, name), so a double Save never duplicates.
+            const cr = await fetch('/projects/machines/add/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCsrfToken(),
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({ name: name, site_id: siteId }),
+            });
+            let made;
+            try { made = await cr.json(); } catch (e) { made = null; }
+            if (made && made.success && made.id) {
+                if (hidden) hidden.value = String(made.id);
+                input.value = made.name || name;
+                if (!PROJECT_MACHINES.some(m => m.id === made.id)) {
+                    PROJECT_MACHINES.push({ id: made.id, name: made.name || name, site_id: siteId });
+                }
+                return '';
+            }
+            return (made && made.error) || ('Could not create machine "' + name + '". Try again.');
         }
         return 'Machine "' + name + '" is not saved'
             + (siteLabel ? ' under ' + siteLabel : '')

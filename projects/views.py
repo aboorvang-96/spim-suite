@@ -1013,10 +1013,8 @@ def add_machine_location(request):
       * A case-insensitive match (admin, site, trimmed name) returns the
         existing machine with `success=True` — the caller selects it in
         place of a fresh insert, so repeated clicks are idempotent.
-      * A case-insensitive match (admin, trimmed name) under a DIFFERENT
-        site is rejected: the model's `unique_together=(admin_id, name)`
-        makes this a tenant-wide name clash, and we must not silently
-        swap the machine's site.
+      * The same name under a DIFFERENT site is a different machine and is
+        created normally (`unique_together=(admin_id, site, name)`).
       * A missing or non-tenant `site_id` yields 400.
     """
     try:
