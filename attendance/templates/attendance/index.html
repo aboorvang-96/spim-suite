@@ -108,11 +108,6 @@
    Remarks) fits within a 1400px viewport without horizontal scroll. Font
    size unchanged so the table still reads at a glance. */
 .att-table-wrap { border: 1px solid #e2e8f0; border-radius: 6px; overflow: auto; max-height: 540px; }
-.att-type-toggle { display:inline-flex; margin:0 0 .75rem; border:1px solid #cbd5e1; border-radius:8px; overflow:hidden; }
-.att-type-btn { padding:.4rem 1.2rem; font-size:.8rem; font-weight:700; background:#fff; color:#475569; border:0; cursor:pointer; }
-.att-type-btn + .att-type-btn { border-left:1px solid #cbd5e1; }
-.att-type-btn.active { background:#4f46e5; color:#fff; }
-.att-table tr.att-grp-hdr td { cursor:pointer; user-select:none; }
 .att-table { width: 100%; border-collapse: collapse; min-width: 0; font-size: 0.8rem; }
 .att-table thead { background: #f8fafc; position: sticky; top: 0; z-index: 5; }
 .att-table th {
@@ -488,11 +483,6 @@
                     <label for="attDate">Date</label>
                     <input type="date" id="attDate" class="form-input w-full" max="{{ today_ist_iso }}" onchange="syncRowDates()">
                 </div>
-            </div>
-
-            <div class="att-type-toggle" role="tablist" aria-label="Employee type">
-                <button type="button" id="attViewRegular" class="att-type-btn active" onclick="setAttView('regular')">Regular</button>
-                <button type="button" id="attViewContract" class="att-type-btn" onclick="setAttView('contract')">Contract</button>
             </div>
 
             <div id="bulkAttTableWrapper">
@@ -1334,68 +1324,6 @@ function isSunday(dateStr) {
 /* ═══════════════════════════════════════════════
    BULK TABLE (Tasks 1, 4)
 ═══════════════════════════════════════════════ */
-/* ── Regular / Contract view toggle ── */
-let attView = 'regular';
-const _collapsedGroups = new Set();
-function setAttView(v) {
-    attView = (v === 'contract') ? 'contract' : 'regular';
-    document.getElementById('attViewRegular').classList.toggle('active', attView === 'regular');
-    document.getElementById('attViewContract').classList.toggle('active', attView === 'contract');
-    loadBulkAttendanceTable();
-}
-
-/* Contract view only: arrange rows Site → Vehicle (MachineLocation), each
-   group collapsible. Grouping follows what is saved for the selected date;
-   rows not yet marked sit under "(No Site)" / "(No Vehicle)" and move after
-   they are saved. Pure DOM reorder — row nodes/dataset are untouched, so the
-   save path and per-row error display are unaffected. */
-function regroupContractRows() {
-    if (attView !== 'contract') return;
-    const tbody = document.getElementById('bulkAttBody');
-    if (!tbody) return;
-    tbody.querySelectorAll('tr.att-grp-hdr').forEach(h => h.remove());
-    const rows = [...tbody.querySelectorAll('tr')].filter(tr => tr.querySelector('.rowCheck'));
-    const sites = new Map();
-    rows.forEach(tr => {
-        const site = (tr.querySelector('.row-clientsite')?.value || '').trim() || '(No Site)';
-        const mach = (tr.querySelector('.row-machine')?.value || '').trim() || '(No Vehicle)';
-        tr.dataset.siteKey = site; tr.dataset.machKey = site + '||' + mach;
-        if (!sites.has(site)) sites.set(site, new Map());
-        const ms = sites.get(site);
-        if (!ms.has(mach)) ms.set(mach, []);
-        ms.get(mach).push(tr);
-    });
-    function hdr(cls, label, count, key, pad, bg) {
-        const h = document.createElement('tr');
-        h.className = 'att-grp-hdr';
-        const open = !_collapsedGroups.has(key);
-        h.innerHTML = '<td colspan="6" style="background:' + bg + ';font-weight:800;font-size:.78rem;padding:.45rem .9rem .45rem ' + pad + ';">'
-            + '<span class="grp-caret">' + (open ? '▾' : '▸') + '</span> ' + escHtml(label)
-            + ' <span style="font-weight:600;color:#64748b;">(' + count + ')</span></td>';
-        h.dataset.key = key; h.dataset.kind = cls;
-        h.addEventListener('click', () => {
-            if (_collapsedGroups.has(key)) _collapsedGroups.delete(key); else _collapsedGroups.add(key);
-            regroupContractRows();
-        });
-        return h;
-    }
-    [...sites.keys()].sort().forEach(site => {
-        const ms = sites.get(site);
-        let total = 0; ms.forEach(a => total += a.length);
-        const siteKey = 'S:' + site;
-        tbody.appendChild(hdr('site', 'Site: ' + site, total, siteKey, '.9rem', '#e2e8f0'));
-        const siteHidden = _collapsedGroups.has(siteKey);
-        [...ms.keys()].sort().forEach(mach => {
-            const machKey = 'M:' + site + '||' + mach;
-            const mh = hdr('mach', 'Vehicle: ' + mach, ms.get(mach).length, machKey, '2rem', '#f1f5f9');
-            mh.style.display = siteHidden ? 'none' : '';
-            tbody.appendChild(mh);
-            const hide = siteHidden || _collapsedGroups.has(machKey);
-            ms.get(mach).forEach(tr => { tr.style.display = hide ? 'none' : ''; tbody.appendChild(tr); });
-        });
-    });
-}
-
 function loadBulkAttendanceTable() {
     // Reset edit mode whenever the table is (re)loaded (filter or location change)
     editAttendanceMode = false;
@@ -1512,18 +1440,16 @@ function loadBulkAttendanceTable() {
     const vehicles  = targetEmps.filter(e => e.isVehicle);
     const contracts = targetEmps.filter(e => e.isContract && !e.isVehicle);
 
-    if (attView === 'contract') {
-        // Contract view: flat rows here; regroupContractRows() (run at the end
-        // of applyAttendanceLocks) arranges them Site → Vehicle.
+    if (people.length && (vehicles.length || contracts.length)) appendGroupHeader('Employees');
+    people.forEach(appendEmpRow);
+    if (vehicles.length) {
+        appendGroupHeader('Vehicles');
+        vehicles.forEach(appendEmpRow);
+    }
+    // Contract Employees: third section, plain rows, same row UX.
+    if (contracts.length) {
+        appendGroupHeader('Contract Employees');
         contracts.forEach(appendEmpRow);
-    } else {
-        // Regular view: exactly the previous Employees + Vehicles layout.
-        if (people.length && vehicles.length) appendGroupHeader('Employees');
-        people.forEach(appendEmpRow);
-        if (vehicles.length) {
-            appendGroupHeader('Vehicles');
-            vehicles.forEach(appendEmpRow);
-        }
     }
 
     applyAttendanceLocks();  // lock already-marked rows for the selected date
@@ -2483,7 +2409,6 @@ function applyAttendanceLocks(onlyRows) {
         }
     });
     updateSelectedCount();
-    regroupContractRows();
 }
 
 function lockRow(tr, status) {
