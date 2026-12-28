@@ -223,6 +223,28 @@ MEDIA_URL = '/media/'
 
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# S3-compatible object storage (Railway Bucket) for uploaded media such as
+# Employee.photo. Railway's web-service filesystem is ephemeral, so uploads
+# must NOT live on local disk in production. Enabled only when a bucket name
+# is configured; without it (local dev) media falls back to MEDIA_ROOT above.
+# Railway's own Bucket variables (BUCKET, ENDPOINT, ACCESS_KEY_ID, ...) can be
+# referenced into the AWS_* names below, which are read first.
+_S3_BUCKET = os.environ.get('AWS_STORAGE_BUCKET_NAME') or os.environ.get('AWS_S3_BUCKET_NAME')
+if _S3_BUCKET:
+    DEFAULT_FILE_STORAGE = 'storages.backends.s3boto3.S3Boto3Storage'
+    AWS_STORAGE_BUCKET_NAME = _S3_BUCKET
+    AWS_ACCESS_KEY_ID       = os.environ.get('AWS_ACCESS_KEY_ID', '')
+    AWS_SECRET_ACCESS_KEY   = os.environ.get('AWS_SECRET_ACCESS_KEY', '')
+    AWS_S3_ENDPOINT_URL     = os.environ.get('AWS_S3_ENDPOINT_URL') or os.environ.get('AWS_ENDPOINT_URL') or None
+    AWS_S3_REGION_NAME      = os.environ.get('AWS_S3_REGION_NAME') or os.environ.get('AWS_DEFAULT_REGION') or 'auto'
+    AWS_S3_ADDRESSING_STYLE = 'virtual'
+    AWS_S3_SIGNATURE_VERSION = 's3v4'
+    AWS_DEFAULT_ACL         = None
+    AWS_S3_FILE_OVERWRITE   = False
+    # Private bucket: files are served through signed URLs valid for 7 days.
+    AWS_QUERYSTRING_AUTH    = True
+    AWS_QUERYSTRING_EXPIRE  = 7 * 24 * 60 * 60
+
 # -------------------------------------------------------------------
 # LOGGING
 # -------------------------------------------------------------------

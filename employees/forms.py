@@ -48,6 +48,15 @@ class EmployeeForm(forms.ModelForm):
             raise forms.ValidationError(msg)
         return normalized
 
+    def clean_mobile(self):
+        # Loose phone check: digits, +, spaces, - ( ) and . — covers Indian
+        # and international formats without being strict about the layout.
+        import re
+        val = (self.cleaned_data.get('mobile') or '').strip()
+        if val and not re.fullmatch(r'[0-9+\-\s().]{1,20}', val):
+            raise forms.ValidationError('Enter a valid phone number (digits, +, spaces, - only).')
+        return val
+
     class Meta:
         model = Employee
         # NOTE: base_salary intentionally removed from the form (Task 3 / 2026-05-24).
@@ -60,7 +69,7 @@ class EmployeeForm(forms.ModelForm):
             'name', 'employee_id', 'designation', 'department',
             'location', 'site', 'fixed_allowance',
             'joining_date', 'status', 'mobile_app_password',
-            'job_role', 'level', 'mobile', 'branch',
+            'job_role', 'level', 'mobile', 'branch', 'photo',
             # Admin-only flag: marks this row as a Vehicle so the Employee
             # Master / Salary / Attendance modules list it under "Vehicles".
             # Purely a categorization toggle; no business logic depends on it.
@@ -80,6 +89,7 @@ class EmployeeForm(forms.ModelForm):
             'job_role':            forms.Select(attrs={'class': 'form-input'}),
             'level':               forms.TextInput(attrs={'class': 'form-input', 'placeholder': 'e.g. L1'}),
             'mobile':              forms.TextInput(attrs={'class': 'form-input', 'placeholder': 'e.g. +91 9876543210'}),
+            'photo':               forms.ClearableFileInput(attrs={'class': 'form-input', 'accept': 'image/*'}),
             'branch':              forms.TextInput(attrs={'class': 'form-input', 'placeholder': 'e.g. Tirunelveli HQ'}),
             'is_vehicle':          forms.CheckboxInput(attrs={'class': 'form-checkbox'}),
         }

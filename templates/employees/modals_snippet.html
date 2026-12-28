@@ -3,6 +3,19 @@ Shared modals for the Employee module.
 Included by list.html.
 {% endcomment %}
 
+<style>
+/* Employee Details card with a photo: cover image + dark overlay. */
+#emp-details-modal .modal.has-photo { background-size: cover; background-position: center; }
+#emp-details-modal .modal.has-photo .modal-header,
+#emp-details-modal .modal.has-photo .modal-body,
+#emp-details-modal .modal.has-photo .modal-footer { background: transparent; border-color: rgba(255,255,255,.2); }
+#emp-details-modal .modal.has-photo h3,
+#emp-details-modal .modal.has-photo .modal-label,
+#emp-details-modal .modal.has-photo p,
+#emp-details-modal .modal.has-photo a { color: #fff !important; }
+#edit-emp-photo-preview { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid #e2e8f0; }
+</style>
+
 {# ─── 1. EMPLOYEE DETAILS (view-only) ────────────────────────────────────── #}
 <div class="modal-overlay" id="emp-details-modal">
     <div class="modal">
@@ -42,6 +55,13 @@ Included by list.html.
                     <label class="modal-label">Employee Type</label>
                     <p id="edm-type" class="text-slate-700"></p>
                 </div>
+            </div>
+            <div class="modal-grid">
+                <div>
+                    <label class="modal-label">Phone Number</label>
+                    <p class="text-slate-700"><a id="edm-phone" href="#" style="color:inherit;text-decoration:underline;"></a></p>
+                </div>
+                <div></div>
             </div>
             <div class="modal-grid">
                 <div>
@@ -141,6 +161,24 @@ Included by list.html.
                             <option value="REGULAR">Regular Employee</option>
                             <option value="CONTRACT">Contract Employee</option>
                         </select>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-body" style="padding-top:0;">
+                <div class="modal-grid">
+                    <div>
+                        <label class="modal-label">Phone Number</label>
+                        <input type="tel" name="mobile" id="edit-emp-phone" class="modal-input" maxlength="20" placeholder="e.g. +91 98765 43210">
+                    </div>
+                    <div>
+                        <label class="modal-label">Photo</label>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                            <img id="edit-emp-photo-preview" alt="" style="display:none;">
+                            <input type="file" name="photo" id="edit-emp-photo" accept="image/*" class="modal-input" onchange="previewEditEmpPhoto(this)">
+                        </div>
+                        <label id="edit-emp-clear-wrap" style="display:none;font-size:.75rem;color:#64748b;margin-top:4px;cursor:pointer;">
+                            <input type="checkbox" name="clear_photo" value="1" id="edit-emp-clear-photo"> Remove current photo
+                        </label>
                     </div>
                 </div>
             </div>
@@ -406,8 +444,8 @@ function closeModal(id) {
    Note: trailing `level` arg is optional so old callers that omit it
    continue to work without breakage. */
 var _edmData = {};
-function openEmpDetailsModal(id, name, empId, role, location, site, salary, password, level, empType) {
-    _edmData = { id: id, name: name, empId: empId, role: role, level: level || '', location: location, site: site, salary: salary, password: password, empType: empType || '' };
+function openEmpDetailsModal(id, name, empId, role, location, site, salary, password, level, empType, phone, photoUrl) {
+    _edmData = { id: id, name: name, empId: empId, role: role, level: level || '', location: location, site: site, salary: salary, password: password, empType: empType || '', phone: phone || '', photoUrl: photoUrl || '' };
     document.getElementById('edm-name').innerText     = name     || '—';
     document.getElementById('edm-emp-id').innerText   = empId    || '—';
     document.getElementById('edm-role').innerText     = role     || '—';
@@ -417,12 +455,35 @@ function openEmpDetailsModal(id, name, empId, role, location, site, salary, pass
     document.getElementById('edm-site').innerText     = site     || '—';
     document.getElementById('edm-salary').innerText   = salary ? '₹' + parseFloat(salary).toLocaleString('en-IN') : '—';
     document.getElementById('edm-password').innerText = password || 'Not set';
+    var edmPhone = document.getElementById('edm-phone');
+    if (edmPhone) {
+        edmPhone.innerText = phone || '—';
+        if (phone) edmPhone.setAttribute('href', 'tel:' + String(phone).replace(/[^0-9+]/g, ''));
+        else edmPhone.removeAttribute('href');
+    }
+    var edmCard = document.querySelector('#emp-details-modal .modal');
+    if (edmCard) {
+        if (photoUrl) {
+            edmCard.classList.add('has-photo');
+            edmCard.style.backgroundImage = 'linear-gradient(rgba(0,0,0,0.55), rgba(0,0,0,0.55)), url("' + String(photoUrl).replace(/"/g, '%22') + '")';
+        } else {
+            edmCard.classList.remove('has-photo');
+            edmCard.style.backgroundImage = '';
+        }
+    }
     var edmType = document.getElementById('edm-type');
     if (edmType) {
         edmType.innerText = empType === 'CONTRACT' ? 'Contract Employee' : (empType === 'REGULAR' ? 'Regular Employee' : '—');
         document.getElementById('edm-type-wrap').style.visibility = empType ? 'visible' : 'hidden';
     }
     openModal('emp-details-modal');
+}
+
+function previewEditEmpPhoto(input) {
+    var prev = document.getElementById('edit-emp-photo-preview');
+    if (!prev || !input.files || !input.files[0]) return;
+    prev.src = URL.createObjectURL(input.files[0]);
+    prev.style.display = '';
 }
 
 function copyEmpPassword() {
@@ -476,6 +537,19 @@ function openEditEmpModal() {
     if (siteEl) siteEl.value = d.site || '';
 
     document.getElementById('edit-emp-password').value  = d.password || '';
+    var phoneEl = document.getElementById('edit-emp-phone');
+    if (phoneEl) phoneEl.value = d.phone || '';
+    var photoIn = document.getElementById('edit-emp-photo');
+    if (photoIn) photoIn.value = '';
+    var clr = document.getElementById('edit-emp-clear-photo');
+    if (clr) clr.checked = false;
+    var prev = document.getElementById('edit-emp-photo-preview');
+    if (prev) {
+        if (d.photoUrl) { prev.src = d.photoUrl; prev.style.display = ''; }
+        else { prev.removeAttribute('src'); prev.style.display = 'none'; }
+    }
+    var clrWrap = document.getElementById('edit-emp-clear-wrap');
+    if (clrWrap) clrWrap.style.display = d.photoUrl ? '' : 'none';
     var typeEl = document.getElementById('edit-emp-type');
     if (typeEl) {
         typeEl.value = d.empType === 'CONTRACT' ? 'CONTRACT' : 'REGULAR';

@@ -251,7 +251,7 @@ def employee_list(request):
 def add_employee(request):
     if request.method == 'POST':
         admin_id = get_admin_id(request.user)
-        form = EmployeeForm(request.POST, admin_id=admin_id)
+        form = EmployeeForm(request.POST, request.FILES, admin_id=admin_id)
         if form.is_valid():
             employee = form.save(commit=False)
             employee.created_by = request.user
@@ -340,7 +340,7 @@ def edit_employee(request, pk):
     original_level      = (employee.level or '').strip().lower()
     original_job_role   = employee.job_role_id
     if request.method == 'POST':
-        form = EmployeeForm(request.POST, instance=employee, admin_id=get_admin_id(request.user))
+        form = EmployeeForm(request.POST, request.FILES, instance=employee, admin_id=get_admin_id(request.user))
         if form.is_valid():
             new_emp_id = (form.cleaned_data.get('employee_id') or '').strip()
             if new_emp_id and new_emp_id != original_emp_id:
@@ -406,6 +406,28 @@ def employee_edit_ajax(request, pk):
     employee.level               = request.POST.get('level', employee.level).strip()
     employee.mobile              = request.POST.get('mobile', employee.mobile).strip()
     employee.branch              = request.POST.get('branch', employee.branch).strip()
+    # Phone Number = the existing `mobile` column. Loose format check only.
+    if 'mobile' in request.POST:
+        import re as _re
+        new_mobile = request.POST.get('mobile', '').strip()
+        if new_mobile and not _re.fullmatch(r'[0-9+\-\s().]{1,20}', new_mobile):
+            return JsonResponse({'success': False, 'error': 'Enter a valid phone number (digits, +, spaces, - only).'})
+        employee.mobile = new_mobile
+    # Profile photo: a new upload replaces the old one; clear_photo removes it.
+    new_photo = request.FILES.get('photo')
+    if new_photo:
+        if new_photo.size > 5 * 1024 * 1024:
+            return JsonResponse({'success': False, 'error': 'Photo must be 5 MB or smaller.'})
+        try:
+            from PIL import Image
+            Image.open(new_photo).verify()
+            new_photo.seek(0)
+        except Exception:
+            return JsonResponse({'success': False, 'error': 'Upload a valid image file (JPG or PNG).'})
+        employee.photo = new_photo
+    elif request.POST.get('clear_photo') == '1' and employee.photo:
+        employee.photo.delete(save=False)
+        employee.photo = None
     employee.location            = request.POST.get('location', employee.location).strip()
     employee.site                = request.POST.get('site', employee.site).strip()
     # Employee Type (Regular/Contract). Only changed when posted; the

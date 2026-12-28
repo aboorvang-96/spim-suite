@@ -207,7 +207,7 @@ async function addMasterValue(kind) {
             <!-- ACTIONS -->
             <div class="space-y-1 mt-2">
                 <button type="button"
-                        onclick="openEmpDetailsModal('{{ employee.pk }}', '{{ employee.name|escapejs }}', '{{ employee.employee_id|escapejs }}', '{{ employee.designation|escapejs }}', '{{ employee.location|escapejs }}', '{{ employee.site|escapejs }}', '{{ employee.base_salary }}', '{{ employee.mobile_app_password|escapejs }}', '{{ employee.level|escapejs }}', '{{ employee.employment_type|escapejs }}')"
+                        onclick="openEmpDetailsModal('{{ employee.pk }}', '{{ employee.name|escapejs }}', '{{ employee.employee_id|escapejs }}', '{{ employee.designation|escapejs }}', '{{ employee.location|escapejs }}', '{{ employee.site|escapejs }}', '{{ employee.base_salary }}', '{{ employee.mobile_app_password|escapejs }}', '{{ employee.level|escapejs }}', '{{ employee.employment_type|escapejs }}', '{{ employee.mobile|escapejs }}', '{% if employee.photo %}{{ employee.photo.url|escapejs }}{% endif %}')"
                         class="btn-card-action" style="border-color:#6366f1;color:#6366f1;">
                     <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
                     View Details
@@ -319,7 +319,7 @@ async function addMasterValue(kind) {
             <!-- ACTIONS -->
             <div class="space-y-1 mt-2">
                 <button type="button"
-                        onclick="openEmpDetailsModal('{{ employee.pk }}', '{{ employee.name|escapejs }}', '{{ employee.employee_id|escapejs }}', '{{ employee.designation|escapejs }}', '{{ employee.location|escapejs }}', '{{ employee.site|escapejs }}', '{{ employee.base_salary }}', '{{ employee.mobile_app_password|escapejs }}', '{{ employee.level|escapejs }}', '')"
+                        onclick="openEmpDetailsModal('{{ employee.pk }}', '{{ employee.name|escapejs }}', '{{ employee.employee_id|escapejs }}', '{{ employee.designation|escapejs }}', '{{ employee.location|escapejs }}', '{{ employee.site|escapejs }}', '{{ employee.base_salary }}', '{{ employee.mobile_app_password|escapejs }}', '{{ employee.level|escapejs }}', '', '{{ employee.mobile|escapejs }}', '{% if employee.photo %}{{ employee.photo.url|escapejs }}{% endif %}')"
                         class="btn-card-action" style="border-color:#6366f1;color:#6366f1;">
                     <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
                     View Details
@@ -423,7 +423,7 @@ async function addMasterValue(kind) {
             <!-- ACTIONS -->
             <div class="space-y-1 mt-2">
                 <button type="button"
-                        onclick="openEmpDetailsModal('{{ employee.pk }}', '{{ employee.name|escapejs }}', '{{ employee.employee_id|escapejs }}', '{{ employee.designation|escapejs }}', '{{ employee.location|escapejs }}', '{{ employee.site|escapejs }}', '{{ employee.base_salary }}', '{{ employee.mobile_app_password|escapejs }}', '{{ employee.level|escapejs }}', '{{ employee.employment_type|escapejs }}')"
+                        onclick="openEmpDetailsModal('{{ employee.pk }}', '{{ employee.name|escapejs }}', '{{ employee.employee_id|escapejs }}', '{{ employee.designation|escapejs }}', '{{ employee.location|escapejs }}', '{{ employee.site|escapejs }}', '{{ employee.base_salary }}', '{{ employee.mobile_app_password|escapejs }}', '{{ employee.level|escapejs }}', '{{ employee.employment_type|escapejs }}', '{{ employee.mobile|escapejs }}', '{% if employee.photo %}{{ employee.photo.url|escapejs }}{% endif %}')"
                         class="btn-card-action" style="border-color:#6366f1;color:#6366f1;">
                     <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
                     View Details
@@ -465,7 +465,7 @@ async function addMasterValue(kind) {
             </button>
         </div>
         
-        <form method="post" action="{% url 'employees:add' %}">
+        <form method="post" action="{% url 'employees:add' %}" enctype="multipart/form-data">
             {% csrf_token %}
             
             <div class="modal-body p-24">
@@ -560,6 +560,17 @@ async function addMasterValue(kind) {
                                 {% for s in master_sites %}<option value="{{ s }}">{{ s }}</option>{% endfor %}
                                 <option value="__add__" style="color:#2563eb;font-weight:600;">+ Add New Site</option>
                             </select>
+                        </div>
+                    </div>
+                    <!-- Phone Number | Photo -->
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Phone Number</label>
+                            <input type="tel" name="mobile" class="form-input w-full h-45 border-slate-200 rounded-10" maxlength="20" placeholder="e.g. +91 98765 43210" title="Phone number">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Photo <small class="text-slate-400">(optional)</small></label>
+                            <input type="file" name="photo" accept="image/*" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Profile photo">
                         </div>
                     </div>
                     <!-- Row 4: Mobile App Password | info note -->

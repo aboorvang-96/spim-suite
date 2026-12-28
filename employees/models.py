@@ -40,6 +40,9 @@ class Employee(models.Model):
     # tenant lookups; admins are free to type whatever branch name they use.
     mobile              = models.CharField(max_length=20, blank=True, default='')
     branch              = models.CharField(max_length=100, blank=True, default='')
+    # Profile photo (stored via DEFAULT_FILE_STORAGE — a Railway Bucket in
+    # production). The phone number is the existing `mobile` column.
+    photo               = models.ImageField(upload_to='employees/photos/', blank=True, null=True)
     # SPIM Lite mobile-app authentication fields
     # mobile_app_password is kept for backward compatibility (admin UI display of
     # the initial generated password). mobile_password_hash is the source of

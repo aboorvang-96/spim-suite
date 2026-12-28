@@ -50,6 +50,27 @@ _log = logging.getLogger('spim.api.mobile')
 # Auth helpers
 # ---------------------------------------------------------------------------
 
+def _emp_photo_url(request, emp):
+    """Absolute URL of the employee's photo, or None.
+
+    Additive mobile field. With S3 signed URLs the key changes on every new
+    upload (AWS_S3_FILE_OVERWRITE=False), so the URL itself busts caches; an
+    extra query param would break the signature, so `?v=<updated_at>` is
+    appended only to unsigned (local-storage) URLs."""
+    if not getattr(emp, 'photo', None):
+        return None
+    try:
+        url = emp.photo.url
+    except Exception:
+        return None
+    if url.startswith('/'):
+        url = request.build_absolute_uri(url)
+    if 'Signature' not in url and 'X-Amz-' not in url:
+        stamp = int(emp.updated_at.timestamp()) if getattr(emp, 'updated_at', None) else 0
+        url += ('&' if '?' in url else '?') + 'v=' + str(stamp)
+    return url
+
+
 def _json_body(request):
     try:
         return json.loads(request.body or b'{}')
@@ -161,6 +182,9 @@ def mobile_login(request):
             'mobile':        emp.mobile,
             'branch':        emp.branch,
             'base_salary':   str(emp.base_salary),
+            # Additive (optional) — alias of `mobile` + profile photo.
+            'phone':         emp.mobile or '',
+            'photo_url':     _emp_photo_url(request, emp),
         },
     })
 
@@ -361,6 +385,9 @@ def mobile_profile(request):
             'level':              emp.level,
             'mobile':             emp.mobile,
             'branch':             emp.branch,
+            # Additive (optional) — alias of `mobile` + profile photo.
+            'phone':              emp.mobile or '',
+            'photo_url':          _emp_photo_url(request, emp),
             'base_salary':        str(emp.base_salary),
             'salary_is_custom_override': bool(emp.salary_is_custom_override),
             'fixed_allowance':    str(emp.fixed_allowance),
@@ -1869,6 +1896,9 @@ def mobile_hr_employees(request):
         'site':         emp.site or '',
         'baseSalary':   float(emp.base_salary) if emp.base_salary else 0,
         'salaryType':   getattr(emp, 'salary_type', 'base_salary') or 'base_salary',
+        # Additive (optional) fields.
+        'phone':        emp.mobile or '',
+        'photo_url':    _emp_photo_url(request, emp),
     } for emp in qs]
     return JsonResponse({'success': True, 'employees': employees})
 
