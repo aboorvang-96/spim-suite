@@ -8,12 +8,17 @@ Included by list.html.
 #emp-details-modal .modal.has-photo { background: #0f172a !important; }
 /* Photo + overlay live on a dedicated layer (set via --edm-photo) so no
    other background rule on .modal can hide it. */
-#emp-details-modal .modal.has-photo::before {
-    content: ''; position: absolute; inset: 0; z-index: 0; pointer-events: none;
-    background-image: linear-gradient(rgba(0,0,0,0.55), rgba(0,0,0,0.55)), var(--edm-photo);
-    background-size: cover; background-position: center; background-repeat: no-repeat;
+#emp-details-modal .edm-photo-img { display: none; }
+#emp-details-modal .modal.has-photo > .edm-photo-img {
+    display: block; position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; object-position: center; z-index: 0;
 }
-#emp-details-modal .modal.has-photo > * { position: relative; z-index: 1; }
+#emp-details-modal .modal.has-photo > .edm-photo-overlay {
+    display: block; position: absolute; inset: 0; background: rgba(0,0,0,0.55);
+    z-index: 1; pointer-events: none;
+}
+#emp-details-modal .edm-photo-overlay { display: none; }
+#emp-details-modal .modal.has-photo > *:not(.edm-photo-img):not(.edm-photo-overlay) { position: relative; z-index: 2; }
 #emp-details-modal .modal.has-photo .modal-header,
 #emp-details-modal .modal.has-photo .modal-body,
 #emp-details-modal .modal.has-photo .modal-footer { background: transparent; border-color: rgba(255,255,255,.2); }
@@ -27,6 +32,8 @@ Included by list.html.
 {# ─── 1. EMPLOYEE DETAILS (view-only) ────────────────────────────────────── #}
 <div class="modal-overlay" id="emp-details-modal">
     <div class="modal">
+        <img class="edm-photo-img" id="edm-photo-img" alt="">
+        <div class="edm-photo-overlay"></div>
         <div class="modal-header">
             <h3>👤 Employee Details — <span id="edm-name"></span></h3>
             <button type="button" class="modal-close" onclick="closeModal('emp-details-modal')" title="Close">
@@ -473,10 +480,12 @@ function openEmpDetailsModal(id, name, empId, role, location, site, salary, pass
     if (edmCard) {
         if (photoUrl) {
             edmCard.classList.add('has-photo');
-            edmCard.style.setProperty('--edm-photo', 'url("' + String(photoUrl).replace(/"/g, '%22') + '")');
+            var edmImg = document.getElementById('edm-photo-img');
+            if (edmImg) edmImg.src = photoUrl;
         } else {
             edmCard.classList.remove('has-photo');
-            edmCard.style.removeProperty('--edm-photo');
+            var edmImg2 = document.getElementById('edm-photo-img');
+            if (edmImg2) edmImg2.removeAttribute('src');
         }
     }
     var edmType = document.getElementById('edm-type');

@@ -14,12 +14,16 @@
        overlay. (employees.css forces `background:#fff !important` on
        .emp-card, so these use !important too.) Cards without a photo are
        untouched. */
-    .emp-card.has-photo {
-        background-image: linear-gradient(rgba(0,0,0,0.55), rgba(0,0,0,0.55)), var(--emp-photo) !important;
-        background-size: cover !important;
-        background-position: center !important;
-        background-repeat: no-repeat !important;
+    .emp-card.has-photo { background: #0f172a !important; }
+    .emp-card.has-photo > .card-photo {
+        position: absolute; inset: 0; width: 100%; height: 100%;
+        object-fit: cover; object-position: center; z-index: 0;
     }
+    .emp-card.has-photo > .card-overlay {
+        position: absolute; inset: 0; background: rgba(0,0,0,0.55);
+        z-index: 1; pointer-events: none;
+    }
+    .emp-card.has-photo > *:not(.card-photo):not(.card-overlay) { position: relative; z-index: 2; }
     .emp-card.has-photo .emp-name,
     .emp-card.has-photo .emp-role,
     .emp-card.has-photo .emp-meta,
@@ -151,7 +155,8 @@ async function addMasterValue(kind) {
     <!-- EMPLOYEE GRID -->
     <div class="emp-grid">
         {% for employee in employees %}
-        <div class="emp-card{% if employee.photo %} has-photo{% endif %}"{% if employee.photo %} style="--emp-photo:url('{{ employee.photo.url }}');"{% endif %} data-emp-name="{{ employee.name|lower }}">
+        <div class="emp-card{% if employee.photo %} has-photo{% endif %}" data-emp-name="{{ employee.name|lower }}">
+            {% if employee.photo %}<img class="card-photo" src="{{ employee.photo.url }}" alt="" loading="lazy"><div class="card-overlay"></div>{% endif %}
             <div class="flex justify-between items-start mb-0.5">
                 <div class="emp-avatar emp-avatar-{% cycle '1' '2' '3' '4' '5' %}">
                     {{ employee.name|first|upper }}{{ employee.name.split.1.0|upper }}
@@ -263,7 +268,8 @@ async function addMasterValue(kind) {
     </div>
     <div class="emp-grid">
         {% for employee in vehicles %}
-        <div class="emp-card{% if employee.photo %} has-photo{% endif %}"{% if employee.photo %} style="--emp-photo:url('{{ employee.photo.url }}');"{% endif %} data-emp-name="{{ employee.name|lower }}">
+        <div class="emp-card{% if employee.photo %} has-photo{% endif %}" data-emp-name="{{ employee.name|lower }}">
+            {% if employee.photo %}<img class="card-photo" src="{{ employee.photo.url }}" alt="" loading="lazy"><div class="card-overlay"></div>{% endif %}
             <div class="flex justify-between items-start mb-0.5">
                 <div class="emp-avatar emp-avatar-{% cycle '1' '2' '3' '4' '5' %}">
                     {{ employee.name|first|upper }}{{ employee.name.split.1.0|upper }}
@@ -367,7 +373,8 @@ async function addMasterValue(kind) {
     </div>
     <div class="emp-grid">
         {% for employee in contract_employees %}
-        <div class="emp-card{% if employee.photo %} has-photo{% endif %}"{% if employee.photo %} style="--emp-photo:url('{{ employee.photo.url }}');"{% endif %} data-emp-name="{{ employee.name|lower }}">
+        <div class="emp-card{% if employee.photo %} has-photo{% endif %}" data-emp-name="{{ employee.name|lower }}">
+            {% if employee.photo %}<img class="card-photo" src="{{ employee.photo.url }}" alt="" loading="lazy"><div class="card-overlay"></div>{% endif %}
             <div class="flex justify-between items-start mb-0.5">
                 <div class="emp-avatar emp-avatar-{% cycle '1' '2' '3' '4' '5' %}">
                     {{ employee.name|first|upper }}{{ employee.name.split.1.0|upper }}
