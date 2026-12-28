@@ -4416,6 +4416,22 @@ function _runRegisterExport(scope, format) {
             const gate = _registerSalaryGate(rawSalary);
             if (gate.abort) return;
             const salaryData = gate.data;
+            if (scope === 'contracts') {
+                // Site-grouped Status/Machine layout (own builder + renderers).
+                const report = _buildContractSiteReport(cycle, { siteId: siteF, machineId: machF }, salWin, salaryData);
+                if (report.sections.length === 0 || (report.filtered && report.dates.length === 0)) {
+                    _regAlert(cfg.emptyMsg, 'error');
+                    return;
+                }
+                const cCfg = {
+                    title: cfg.title, idHeader: cfg.idHeader, filePrefix: cfg.filePrefix,
+                    cycle: cycle, report: report, salaryData: salaryData,
+                    siteLabel: siteLabel, machineLabel: machineLabel,
+                };
+                if (format === 'xlsx') _renderContractExcel(cCfg);
+                else                   _renderContractPDF(cCfg);
+                return;
+            }
             const matrix = _buildRegisterMatrix(cycle, {
                 siteId: siteF, machineId: machF, scope: scope,
             });
@@ -4706,6 +4722,382 @@ function _renderRegisterPDF(cfg) {
         if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
     }
     doc.save(fname + '.pdf');
+}
+
+/* ═══ Contract Summary (site-grouped) ═══
+   Contract downloads only. Rows are grouped Site → employee; each date cell
+   is Status over Machine No. Salary comes from the SAME register-salary
+   payload as every other download (employee NET PAY) and is prorated per
+   site by paid days (employees/paid_days.py weights), with the last site
+   absorbing rounding so the sections sum exactly to the NET PAY. */
+function _contractPayWeight(status, isDaily) {
+    if (status === 'Present' || status === 'Weekly Off') return 1;
+    if (status === 'Half Day') return 0.5;
+    if (status === 'Holiday') return isDaily ? 0 : 1;
+    return 0;
+}
+
+function _buildContractSiteReport(cycle, opts, salWin, salaryData) {
+    const siteId    = (opts && opts.siteId)    || null;
+    const machineId = (opts && opts.machineId) || null;
+    const filtered  = !!(siteId || machineId);
+    const fromOverride = document.getElementById('sumFromDate')?.value || '';
+    const toOverride   = document.getElementById('sumToDate')?.value   || '';
+    const fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
+    const toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
+
+    const emps   = loadEmployees().filter(e => !e.isVehicle && e.isContract);
+    const empKey = e => (e.id && String(e.id)) || String(e.pk || '');
+    const recKey = r => (r.empId && String(r.empId)) || String(r.empPk || '');
+    const empByKey = {};
+    emps.forEach(e => { empByKey[empKey(e)] = e; });
+
+    const dupSites = (function() {
+        const c = {}; PROJECT_SITES.forEach(x => { c[x.name] = (c[x.name] || 0) + 1; });
+        return new Set(Object.keys(c).filter(n => c[n] > 1));
+    })();
+    const fallbackName = {};
+    // Site a record belongs to: its site_ref, else its machine's site, else none.
+    function siteKeyOf(r) {
+        if (r.siteId) return String(r.siteId);
+        if (r.machineId) {
+            const m = PROJECT_MACHINES.find(x => x.id === r.machineId);
+            if (m && m.site_id) return String(m.site_id);
+        }
+        return 'none';
+    }
+    function siteName(key, r) {
+        if (key === 'none') return '(No Site)';
+        const s = PROJECT_SITES.find(x => String(x.id) === key);
+        if (s) return _siteLabel(s, dupSites);
+        return fallbackName[key] || (r && (r.clientSiteLabel || r.site)) || ('Site ' + key);
+    }
+
+    // The auto-filled "Sunday" rows carry no site and are not real marks.
+    const usable = loadAttendance().filter(r => r.status !== 'Sunday' && empByKey[recKey(r)]);
+    usable.forEach(r => { if (r.siteId && !fallbackName[String(r.siteId)]) fallbackName[String(r.siteId)] = r.clientSiteLabel || r.site || ''; });
+
+    let shown = usable.filter(r => r.date >= fromDate && r.date <= toDate);
+    if (filtered) shown = shown.filter(r => _recordMatchesSiteMachine(r, siteId, machineId));
+
+    // Dates (same rule as the register: filtered → only dates with a record).
+    const dates = [];
+    if (filtered) {
+        [...new Set(shown.map(r => r.date))].sort().forEach(iso => {
+            const d = new Date(iso + 'T00:00:00');
+            dates.push({ iso: iso, dom: d.getDate(), month: d.getMonth() + 1 });
+        });
+    } else {
+        let cur = new Date(fromDate + 'T00:00:00');
+        const end = new Date(toDate + 'T00:00:00');
+        while (cur <= end) {
+            dates.push({ iso: dateToStr(cur), dom: cur.getDate(), month: cur.getMonth() + 1 });
+            cur.setDate(cur.getDate() + 1);
+        }
+    }
+    const showMonth = filtered && new Set(dates.map(d => d.month)).size > 1;
+    dates.forEach(d => { d.label = showMonth ? (String(d.dom).padStart(2, '0') + '/' + String(d.month).padStart(2, '0')) : String(d.dom); });
+
+    // ── Salary proration: paid days per (employee, site) over the salary window.
+    const alloc = {};   // empKey → { siteKey → rupees }
+    const sortedSiteKeys = keys => keys.sort((a, b) => {
+        if (a === 'none') return 1; if (b === 'none') return -1;
+        return siteName(a).localeCompare(siteName(b));
+    });
+    const salaryFor = (e) => {
+        if (!salaryData) return 0;
+        const v = Number(String(_registerSalaryFor(empKey(e) + ' / ' + (e.name || ''), e.pk, salaryData)).replace(/,/g, ''));
+        return isFinite(v) ? v : 0;
+    };
+    if (salaryData) {
+        emps.forEach(e => {
+            const k = empKey(e);
+            const isDaily = e.salaryType === 'daily_basis';
+            const days = {};
+            let total = 0;
+            usable.forEach(r => {
+                if (recKey(r) !== k || r.date < salWin.from || r.date > salWin.to) return;
+                const w = _contractPayWeight(r.status, isDaily);
+                if (!w) return;
+                const sk = siteKeyOf(r);
+                days[sk] = (days[sk] || 0) + w;
+                total += w;
+            });
+            const net = salaryFor(e);
+            alloc[k] = {};
+            if (!total) return;
+            const keys = sortedSiteKeys(Object.keys(days));
+            let used = 0;
+            keys.forEach((sk, i) => {
+                let amt = (i === keys.length - 1)
+                    ? Math.round((net - used) * 100) / 100
+                    : Math.round(net * days[sk] / total * 100) / 100;
+                used += amt;
+                alloc[k][sk] = amt;
+            });
+        });
+    }
+
+    // ── Sections: siteKey → empKey → { date → {s, m} }
+    const secMap = {};
+    shown.forEach(r => {
+        const sk = siteKeyOf(r), k = recKey(r);
+        if (!secMap[sk]) secMap[sk] = {};
+        if (!secMap[sk][k]) secMap[sk][k] = {};
+        secMap[sk][k][r.date] = { s: r.status, m: r.machineName || '' };
+    });
+    // Contract employees with salary but no mark at all in an unfiltered run
+    // go under "(No Site)" so the grand total still equals the NET PAY sum.
+    if (salaryData && !filtered) {
+        emps.forEach(e => {
+            const k = empKey(e);
+            const hasAny = Object.keys(secMap).some(sk => secMap[sk][k]);
+            const hasAlloc = Object.keys(alloc[k] || {}).length > 0;
+            if (!hasAny && !hasAlloc && salaryFor(e) > 0) {
+                if (!secMap['none']) secMap['none'] = {};
+                secMap['none'][k] = {};
+                alloc[k] = { none: salaryFor(e) };
+            }
+        });
+    }
+
+    const sections = sortedSiteKeys(Object.keys(secMap)).map(sk => {
+        const rows = Object.keys(secMap[sk]).map(k => {
+            const e = empByKey[k];
+            const t = { Present: 0, 'No Week Off': 0, Leave: 0, Holiday: 0, 'Weekly Off': 0, 'Half Day': 0 };
+            const cells = dates.map(d => {
+                const c = secMap[sk][k][d.iso];
+                if (!c) return null;
+                if (t.hasOwnProperty(c.s)) t[c.s]++;
+                const code = REGISTER_STATUS_CODE[c.s] || '';
+                const working = (c.s === 'Present' || c.s === 'Half Day');
+                return { code: code, machine: working ? c.m : '' };
+            });
+            return {
+                label: (e.id || '') + ' / ' + (e.name || ''),
+                cells: cells,
+                present: t.Present, noWeekOff: t['No Week Off'], leave: t.Leave,
+                holiday: t.Holiday, weeklyOff: t['Weekly Off'], halfDay: t['Half Day'],
+                salary: (alloc[k] && alloc[k][sk]) || 0,
+            };
+        }).sort((a, b) => a.label.localeCompare(b.label));
+        const sub = { present: 0, noWeekOff: 0, leave: 0, holiday: 0, weeklyOff: 0, halfDay: 0, salary: 0 };
+        rows.forEach(r => { Object.keys(sub).forEach(f => { sub[f] += r[f]; }); });
+        sub.salary = Math.round(sub.salary * 100) / 100;
+        return { name: siteName(sk, null), rows: rows, sub: sub };
+    });
+    let grand = 0;
+    sections.forEach(s => { grand += s.sub.salary; });
+    grand = Math.round(grand * 100) / 100;
+    return { dates: dates, filtered: filtered, sections: sections, grand: grand };
+}
+
+function _renderContractPDF(cfg) {
+    const rep = cfg.report, dates = rep.dates, nd = dates.length;
+    const includeSalary = !!cfg.salaryData;
+    // A3 landscape: roomy enough for a ~10-char machine number in each date cell.
+    const PAGE_W = 420, PAGE_H = 297, SIDE = 6, TOP = 12;
+    const usableW = PAGE_W - 2 * SIDE;
+    const TOT_W = 10, SAL_W = 20, EMP_W = 38;
+    const dateW = (usableW - EMP_W - 6 * TOT_W - (includeSalary ? SAL_W : 0)) / Math.max(nd, 1);
+    const ncols = 1 + nd + 6 + (includeSalary ? 1 : 0);
+    const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+
+    const headA = [{ content: cfg.idHeader, rowSpan: 2, styles: { halign: 'left', valign: 'middle' } },
+                   { content: 'Attendance Dates', colSpan: nd, styles: { halign: 'center' } }];
+    TOTAL_HEADERS.forEach(h => headA.push({ content: h, rowSpan: 2, styles: { halign: 'center', valign: 'middle' } }));
+    if (includeSalary) headA.push({ content: 'Salary', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } });
+    const headB = dates.map(d => ({ content: d.label, styles: { halign: 'center' } }));
+
+    const totalsCells = (o, bold) => {
+        const out = [o.present, o.noWeekOff, o.leave, o.holiday, o.weeklyOff, o.halfDay].map(v =>
+            ({ content: String(v), styles: { halign: 'center', fontStyle: bold ? 'bold' : 'normal' } }));
+        if (includeSalary) out.push({ content: _fmtRupees(o.salary.toFixed(2)), styles: { halign: 'right', fontStyle: bold ? 'bold' : 'normal' } });
+        return out;
+    };
+    const body = [];
+    rep.sections.forEach(sec => {
+        body.push([{ content: 'SITE: ' + sec.name.toUpperCase(), colSpan: ncols,
+                     styles: { halign: 'left', fontStyle: 'bold', fontSize: 8, fillColor: [226, 232, 240] } }]);
+        sec.rows.forEach(r => {
+            const row = [{ content: r.label, styles: { halign: 'left', fontStyle: 'bold', minCellHeight: 8 } }];
+            r.cells.forEach(c => row.push(c
+                ? { content: '', _code: c.code, _machine: c.machine, styles: { halign: 'center' } }
+                : { content: '', styles: { halign: 'center' } }));
+            totalsCells(r, false).forEach(c => row.push(c));
+            body.push(row);
+        });
+        const sub = [{ content: 'Subtotal - ' + sec.name, colSpan: 1 + nd, styles: { halign: 'right', fontStyle: 'bold', fillColor: [241, 245, 249] } }];
+        totalsCells(sec.sub, true).forEach(c => { c.styles.fillColor = [241, 245, 249]; sub.push(c); });
+        body.push(sub);
+    });
+    const foot = includeSalary ? [[
+        { content: 'Total Salary', colSpan: ncols - 1, styles: { halign: 'right', fontStyle: 'bold' } },
+        { content: _fmtRupees(rep.grand.toFixed(2)), styles: { halign: 'right', fontStyle: 'bold' } }
+    ]] : undefined;
+
+    const columnStyles = { 0: { cellWidth: EMP_W } };
+    for (let i = 0; i < nd; i++) columnStyles[1 + i] = { cellWidth: dateW };
+    for (let i = 0; i < 6; i++) columnStyles[1 + nd + i] = { cellWidth: TOT_W };
+    if (includeSalary) columnStyles[1 + nd + 6] = { cellWidth: SAL_W, halign: 'right' };
+
+    const doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(13);
+    doc.text(cfg.title, PAGE_W / 2, TOP, { align: 'center' });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    doc.text('Attendance Cycle: ' + cfg.cycle.label, PAGE_W / 2, TOP + 5, { align: 'center' });
+    let startY = TOP + 9;
+    if (rep.filtered) {
+        const parts = [];
+        if (cfg.siteLabel)    parts.push('Site: '    + cfg.siteLabel);
+        if (cfg.machineLabel) parts.push('Machine: ' + cfg.machineLabel);
+        doc.setFontSize(8);
+        doc.text(parts.join('    '), PAGE_W / 2, TOP + 10, { align: 'center' });
+        startY = TOP + 14;
+    }
+    doc.autoTable({
+        head: [headA, headB], body: body, foot: foot, showFoot: 'lastPage',
+        startY: startY,
+        margin: { left: SIDE, right: SIDE, top: TOP, bottom: 10 },
+        tableWidth: usableW, showHead: 'everyPage', rowPageBreak: 'avoid',
+        styles: { fontSize: 7, cellPadding: 1, lineWidth: 0.1, lineColor: [60, 60, 60], overflow: 'linebreak', valign: 'middle' },
+        headStyles: { fontSize: 7.5, fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [15, 23, 42], lineWidth: 0.1, lineColor: [60, 60, 60], halign: 'center', valign: 'middle' },
+        footStyles: { fontSize: 8, fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [15, 23, 42], lineWidth: 0.1, lineColor: [60, 60, 60] },
+        columnStyles: columnStyles, theme: 'grid',
+        didDrawCell: function(data) {
+            const raw = data.cell && data.cell.raw;
+            if (data.section !== 'body' || !raw || !raw._code) return;
+            const cx = data.cell.x + data.cell.width / 2, cy = data.cell.y;
+            doc.setTextColor(0, 0, 0);
+            doc.setFont('helvetica', 'bold'); doc.setFontSize(7);
+            if (raw._machine) {
+                doc.text(raw._code, cx, cy + 3, { align: 'center' });
+                doc.setFont('helvetica', 'normal'); doc.setFontSize(5);
+                doc.text(raw._machine, cx, cy + 6.2, { align: 'center', maxWidth: data.cell.width - 0.6 });
+            } else {
+                doc.text(raw._code, cx, cy + data.cell.height / 2 + 1, { align: 'center' });
+            }
+        }
+    });
+    let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+    if (rep.filtered) {
+        if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
+        if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
+    }
+    doc.save(fname + '.pdf');
+}
+
+// Plain SheetJS ignores cell styles; load the style-capable build on demand
+// without disturbing window.XLSX used by every other export.
+function _loadStyledXlsx(cb) {
+    if (window.__XLSXS) { cb(window.__XLSXS); return; }
+    const prev = window.XLSX;
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js';
+    sc.onload  = function() { window.__XLSXS = window.XLSX; window.XLSX = prev; cb(window.__XLSXS); };
+    sc.onerror = function() { window.XLSX = prev; cb(null); };
+    document.head.appendChild(sc);
+}
+
+function _renderContractExcel(cfg) {
+    _loadStyledXlsx(function(X) {
+        X = X || window.XLSX;
+        const rep = cfg.report, dates = rep.dates, nd = dates.length;
+        const includeSalary = !!cfg.salaryData;
+        const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+        const firstTot = 1 + nd;
+        const lastCol  = includeSalary ? firstTot + 6 : firstTot + 5;
+        const pad = n => Array.from({ length: n }, () => '');
+        const aoa = [], merges = [], styled = [];   // styled: {r, c, s}
+        const BORDER = { style: 'thin', color: { rgb: '999999' } };
+        const box = { top: BORDER, bottom: BORDER, left: BORDER, right: BORDER };
+        const fullRow = (text, style) => {
+            const r = aoa.length;
+            aoa.push([text, ...pad(lastCol)]);
+            merges.push({ s: { r: r, c: 0 }, e: { r: r, c: lastCol } });
+            styled.push({ r: r, c: 0, s: style });
+        };
+        fullRow(cfg.title, { font: { bold: true, sz: 13 }, alignment: { horizontal: 'center' } });
+        fullRow('Attendance Cycle: ' + cfg.cycle.label, { alignment: { horizontal: 'center' } });
+        if (rep.filtered) {
+            const parts = [];
+            if (cfg.siteLabel)    parts.push('Site: '    + cfg.siteLabel);
+            if (cfg.machineLabel) parts.push('Machine: ' + cfg.machineLabel);
+            fullRow(parts.join('  |  '), { alignment: { horizontal: 'center' } });
+        }
+        const hA = aoa.length;
+        const headA = [cfg.idHeader, 'Attendance Dates', ...pad(nd - 1), ...TOTAL_HEADERS];
+        if (includeSalary) headA.push('Salary');
+        aoa.push(headA);
+        aoa.push(['', ...dates.map(d => d.label), ...pad(6 + (includeSalary ? 1 : 0))]);
+        merges.push({ s: { r: hA, c: 0 }, e: { r: hA + 1, c: 0 } });
+        if (nd > 1) merges.push({ s: { r: hA, c: 1 }, e: { r: hA, c: nd } });
+        for (let i = 0; i < 6 + (includeSalary ? 1 : 0); i++) merges.push({ s: { r: hA, c: firstTot + i }, e: { r: hA + 1, c: firstTot + i } });
+        for (let r = hA; r <= hA + 1; r++) for (let c = 0; c <= lastCol; c++)
+            styled.push({ r: r, c: c, s: { font: { bold: true }, fill: { fgColor: { rgb: 'F1F5F9' } }, alignment: { horizontal: 'center', vertical: 'center', wrapText: true }, border: box } });
+
+        const rowHeights = {};
+        const totVals = o => [o.present, o.noWeekOff, o.leave, o.holiday, o.weeklyOff, o.halfDay];
+        rep.sections.forEach(sec => {
+            fullRow('SITE: ' + sec.name.toUpperCase(), { font: { bold: true }, fill: { fgColor: { rgb: 'E2E8F0' } }, alignment: { horizontal: 'left' } });
+            sec.rows.forEach(r => {
+                const ri = aoa.length;
+                const row = [r.label];
+                r.cells.forEach(c => row.push(c ? (c.machine ? c.code + '\n' + c.machine : c.code) : ''));
+                totVals(r).forEach(v => row.push(v));
+                if (includeSalary) row.push(r.salary);
+                aoa.push(row);
+                rowHeights[ri] = 30;
+                for (let c = 0; c <= lastCol; c++) {
+                    const isDate = c >= 1 && c <= nd;
+                    styled.push({ r: ri, c: c, s: {
+                        alignment: { wrapText: true, vertical: 'top', horizontal: (c === 0) ? 'left' : 'center' },
+                        font: c === 0 ? { bold: true } : {},
+                        border: box,
+                        numFmt: (includeSalary && c === lastCol) ? '#,##0.00' : undefined,
+                    } });
+                }
+            });
+            const si = aoa.length;
+            const sub = ['Subtotal - ' + sec.name, ...pad(nd), ...totVals(sec.sub)];
+            if (includeSalary) sub.push(sec.sub.salary);
+            aoa.push(sub);
+            merges.push({ s: { r: si, c: 0 }, e: { r: si, c: nd } });
+            for (let c = 0; c <= lastCol; c++)
+                styled.push({ r: si, c: c, s: { font: { bold: true }, fill: { fgColor: { rgb: 'F1F5F9' } }, alignment: { horizontal: c === 0 ? 'right' : 'center' }, border: box,
+                                                numFmt: (includeSalary && c === lastCol) ? '#,##0.00' : undefined } });
+        });
+        if (includeSalary) {
+            const gi = aoa.length;
+            aoa.push(['Total Salary', ...pad(lastCol - 1), rep.grand]);
+            merges.push({ s: { r: gi, c: 0 }, e: { r: gi, c: lastCol - 1 } });
+            for (let c = 0; c <= lastCol; c++)
+                styled.push({ r: gi, c: c, s: { font: { bold: true }, fill: { fgColor: { rgb: 'F1F5F9' } }, alignment: { horizontal: c === 0 ? 'right' : 'center' }, border: box,
+                                                numFmt: c === lastCol ? '#,##0.00' : undefined } });
+        }
+        const ws = X.utils.aoa_to_sheet(aoa);
+        styled.forEach(o => {
+            const addr = X.utils.encode_cell({ r: o.r, c: o.c });
+            if (!ws[addr]) ws[addr] = { t: 's', v: '' };
+            const s = Object.assign({}, o.s); if (s.numFmt === undefined) delete s.numFmt;
+            ws[addr].s = s;
+        });
+        ws['!merges'] = merges;
+        const cols = [{ wch: 28 }];
+        for (let i = 0; i < nd; i++) cols.push({ wch: 12 });   // fits a ~10-char machine no.
+        for (let i = 0; i < 6; i++) cols.push({ wch: 10 });
+        if (includeSalary) cols.push({ wch: 14 });
+        ws['!cols'] = cols;
+        ws['!rows'] = aoa.map((_, i) => rowHeights[i] ? { hpt: rowHeights[i] } : {});
+        const wb = X.utils.book_new();
+        X.utils.book_append_sheet(wb, ws, 'Register');
+        let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+        if (rep.filtered) {
+            if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
+            if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
+        }
+        X.writeFile(wb, fname + '.xlsx');
+    });
 }
 
 // Button wrappers.
