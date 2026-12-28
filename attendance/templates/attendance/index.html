@@ -598,6 +598,25 @@
                                     onclick="toggleVehDownloadMenu(); exportVehicleRegisterPDF();">PDF</button>
                         </div>
                     </div>
+                    <!-- Contract report: same pipeline as Vehicle, scoped to
+                         contract (non-vehicle) employees. -->
+                    <div style="position:relative; display:inline-block;">
+                        <button type="button" id="conDownloadBtn" class="btn btn-secondary btn-sm"
+                                onclick="toggleConDownloadMenu(event)">Download Contract Summary &#9662;</button>
+                        <div id="conDownloadMenu" role="menu"
+                             style="display:none; position:absolute; top:100%; right:0; margin-top:4px;
+                                    background:#fff; border:1px solid #e5e7eb; border-radius:6px;
+                                    box-shadow:0 4px 14px rgba(0,0,0,0.08); z-index:100; min-width:140px;">
+                            <button type="button"
+                                    style="display:block; width:100%; text-align:left; padding:0.55rem 0.9rem;
+                                           border:none; background:transparent; cursor:pointer; font-size:0.9rem;"
+                                    onclick="toggleConDownloadMenu(); exportContractRegisterExcel();">Excel</button>
+                            <button type="button"
+                                    style="display:block; width:100%; text-align:left; padding:0.55rem 0.9rem;
+                                           border:none; background:transparent; cursor:pointer; font-size:0.9rem;"
+                                    onclick="toggleConDownloadMenu(); exportContractRegisterPDF();">PDF</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -4058,6 +4077,7 @@ function _buildRegisterMatrix(cycle, opts) {
     const employees = loadEmployees().filter(function(e) {
         const isVeh = !!e.isVehicle;
         if (scope === 'vehicles') return isVeh;
+        if (scope === 'contracts') return !isVeh && !!e.isContract;
         if (scope === 'employees') return !isVeh && !e.isContract;
         return true;  // 'all' / unknown → no filter
     });
@@ -4195,7 +4215,7 @@ function _regAlert(msg, type) {
 // admin gets immediate feedback that the click registered and nothing
 // gets double-clicked while the salary fetch runs.
 function _setRegisterDownloadBusy(busy) {
-    const ids = ['regDownloadExcelBtn', 'regDownloadPDFBtn', 'vehDownloadBtn'];
+    const ids = ['regDownloadExcelBtn', 'regDownloadPDFBtn', 'vehDownloadBtn', 'conDownloadBtn'];
     ids.forEach(function(id) {
         const b = document.getElementById(id);
         if (!b) return;
@@ -4335,6 +4355,12 @@ const _REGISTER_SCOPE = {
         idHeader:   'VEHICLE ID / VEHICLE NO',
         filePrefix: 'vehicle_attendance_register_',
         emptyMsg:   'No vehicles match the selected Site/Machine in this cycle. Nothing to download.',
+    },
+    contracts: {
+        title:      'MONTHLY CONTRACT EMPLOYEE ATTENDANCE REGISTER',
+        idHeader:   'EMP ID / EMP NAME',
+        filePrefix: 'contract_attendance_register_',
+        emptyMsg:   'No contract employees match the selected Site/Machine in this cycle. Nothing to download.',
     },
 };
 
@@ -4687,6 +4713,8 @@ function exportRegisterExcel()       { _runRegisterExport('employees', 'xlsx'); 
 function exportRegisterPDF()         { _runRegisterExport('employees', 'pdf');  }
 function exportVehicleRegisterExcel(){ _runRegisterExport('vehicles',  'xlsx'); }
 function exportVehicleRegisterPDF()  { _runRegisterExport('vehicles',  'pdf');  }
+function exportContractRegisterExcel(){ _runRegisterExport('contracts', 'xlsx'); }
+function exportContractRegisterPDF()  { _runRegisterExport('contracts', 'pdf');  }
 
 // Vehicle download dropdown (Excel / PDF). Toggle + outside-click close.
 function toggleVehDownloadMenu(evt) {
@@ -4698,6 +4726,23 @@ function toggleVehDownloadMenu(evt) {
 document.addEventListener('click', function(e) {
     const m = document.getElementById('vehDownloadMenu');
     const btn = document.getElementById('vehDownloadBtn');
+    if (m && m.style.display === 'block' &&
+        !(btn && (btn === e.target || btn.contains(e.target))) &&
+        !m.contains(e.target)) {
+        m.style.display = 'none';
+    }
+});
+
+// Contract download dropdown (Excel / PDF). Same behaviour as the Vehicle one.
+function toggleConDownloadMenu(evt) {
+    if (evt) evt.stopPropagation();
+    const m = document.getElementById('conDownloadMenu');
+    if (!m) return;
+    m.style.display = (m.style.display === 'block' ? 'none' : 'block');
+}
+document.addEventListener('click', function(e) {
+    const m = document.getElementById('conDownloadMenu');
+    const btn = document.getElementById('conDownloadBtn');
     if (m && m.style.display === 'block' &&
         !(btn && (btn === e.target || btn.contains(e.target))) &&
         !m.contains(e.target)) {
