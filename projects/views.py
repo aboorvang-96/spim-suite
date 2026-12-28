@@ -27,6 +27,34 @@ import json
 _WORKING_ATTENDANCE_STATUSES = ('present', 'half_day')
 
 
+# Types that never appear in the regular "Employees" column. Contract is
+# hidden everywhere in Projects; Paint Team has its own read-only column fed
+# directly from attendance (never from the WorkLog M2M).
+_HIDDEN_EMP_TYPES = ('CONTRACT', 'PAINT_TEAM')
+
+
+def _paint_team_map(admin_id, machine_ids=None, date_from=None, date_to=None):
+    """{(machine_id, date): [names]} — Paint Team employees with a working
+    attendance record (present / half-day) at a machine, name-ordered."""
+    from attendance.models import AttendanceRecord  # deferred: circular safety
+    qs = AttendanceRecord.objects.filter(
+        admin_id=admin_id,
+        employee__employment_type='PAINT_TEAM',
+        status__in=_WORKING_ATTENDANCE_STATUSES,
+        machine_id__isnull=False,
+    )
+    if machine_ids is not None:
+        qs = qs.filter(machine_id__in=list(machine_ids))
+    if date_from:
+        qs = qs.filter(date__gte=date_from)
+    if date_to:
+        qs = qs.filter(date__lte=date_to)
+    out = {}
+    for mid, d, name in qs.order_by('employee__name').values_list('machine_id', 'date', 'employee__name'):
+        out.setdefault((mid, d), []).append(name)
+    return out
+
+
 def _attendance_qualified_emps(emps, on_date):
     """
     Filter `emps` (iterable of Employee) to those whose AttendanceRecord
@@ -38,7 +66,7 @@ def _attendance_qualified_emps(emps, on_date):
     """
     from attendance.models import AttendanceRecord  # deferred: circular safety
     # Contract employees never appear anywhere in Projects.
-    emp_list = [e for e in emps if e.employment_type != 'CONTRACT']
+    emp_list = [e for e in emps if e.employment_type not in _HIDDEN_EMP_TYPES]
     if not emp_list:
         return emp_list
     att_map = dict(
@@ -204,7 +232,7 @@ def work_log_dashboard(request):
     # Flat lists — still needed for the Work Summary tab, exports, and
     # legacy autocomplete of statuses.
     machines     = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name', 'site__name'))
-    employees    = list(Employee.objects.filter(admin_id=admin_id, status='active').exclude(employment_type='CONTRACT').values('id', 'employee_id', 'name', 'employment_type'))
+    employees    = list(Employee.objects.filter(admin_id=admin_id, status='active').exclude(employment_type__in=_HIDDEN_EMP_TYPES).values('id', 'employee_id', 'name', 'employment_type'))
     statuses     = list(WorkStatus.objects.filter(admin_id=admin_id).values('id', 'name'))
 
     # 3-level tree for the Daily Work Log tab: Client → Site → Machines.
@@ -363,7 +391,7 @@ def _work_log_json(request, admin_id):
 
     # Attendance status of every linked employee, in one query (same rule as
     # _attendance_qualified_emps: working status, or no record at all).
-    linked_ids = {e.pk for log in logs for e in log.employees.all() if e.employment_type != 'CONTRACT'}
+    linked_ids = {e.pk for log in logs for e in log.employees.all() if e.employment_type not in _HIDDEN_EMP_TYPES}
     status_map = {}
     if linked_ids:
         status_map = {
@@ -380,7 +408,7 @@ def _work_log_json(request, admin_id):
         att_rows = list(
             AttendanceRecord.objects
             .filter(admin_id=admin_id, date=on_date)
-            .exclude(employee__employment_type='CONTRACT')
+            .exclude(employee__employment_type__in=_HIDDEN_EMP_TYPES)
             .order_by('employee__name')
             .values('employee_id', 'employee__name', 'status',
                     'machine_id', 'site_ref_id', 'working_site')
@@ -393,13 +421,24 @@ def _work_log_json(request, admin_id):
                 (r['employee_id'], r['employee__name'])
             )
 
-    used_machine_ids = set(att_by_machine)
+    # Paint Team (read-only column): machine → names, for the selected date;
+    # (machine, date) → names for every saved row shown.
+    paint_dates = {log.date for log in logs}
+    if on_date:
+        paint_dates.add(on_date)
+    paint_map = _paint_team_map(
+        admin_id, date_from=min(paint_dates) if paint_dates else None,
+        date_to=max(paint_dates) if paint_dates else None,
+    ) if paint_dates else {}
+    paint_by_machine = {m: n for (m, d), n in paint_map.items() if on_date and d == on_date}
+
+    used_machine_ids = set(att_by_machine) | set(paint_by_machine)
     shown_emp_ids    = set()   # employees already listed on a visible machine
     entries_by_loc   = {}
     for loc_key, log in logs_by_loc.items():
         qualified_emps = [
             e for e in log.employees.all()
-            if e.employment_type != 'CONTRACT'
+            if e.employment_type not in _HIDDEN_EMP_TYPES
             and status_map.get((e.pk, log.date)) in (None, *_WORKING_STATUSES)
         ]
         emp_pairs = [(e.pk, e.name) for e in qualified_emps]
@@ -423,6 +462,7 @@ def _work_log_json(request, admin_id):
             'remarks':       log.remarks or '',
             'employee_ids':  emp_ids,
             'employee_names': emp_names,
+            'paint_team_names': paint_map.get((loc_key, log.date), []),
             'locked':        bool(getattr(log, 'locked', False)),
         }
     entries = [{'sl': i, **e} for i, e in enumerate(entries_by_loc.values(), start=1)]
@@ -438,7 +478,8 @@ def _work_log_json(request, admin_id):
     tree_site_ids = set(site_id_by_name.values())
 
     prefill = []
-    for machine_id, pairs in att_by_machine.items():
+    for machine_id in list(att_by_machine) + [m for m in paint_by_machine if m not in att_by_machine]:
+        pairs = att_by_machine.get(machine_id, [])
         if machine_id in entries_by_loc or machine_id not in machine_info:
             continue
         name, site_name = machine_info[machine_id]
@@ -455,6 +496,7 @@ def _work_log_json(request, admin_id):
             'remarks':        '',
             'employee_ids':   [pk for pk, _ in pairs],
             'employee_names': [n for _, n in pairs],
+            'paint_team_names': paint_by_machine.get(machine_id, []),
             'locked':         False,
         })
 
@@ -478,7 +520,7 @@ def _work_log_json(request, admin_id):
     employees = list(
         Employee.objects
         .filter(admin_id=admin_id)
-        .exclude(employment_type='CONTRACT')
+        .exclude(employment_type__in=_HIDDEN_EMP_TYPES)
         .filter(Q(status='active') | Q(pk__in=shown_emp_ids))
         .values('id', 'employee_id', 'name', 'employment_type')
     )
@@ -546,9 +588,15 @@ def _work_summary_json(request, admin_id):
     if f_remarks:
         qs = qs.filter(remarks__icontains=f_remarks)
 
+    logs = list(qs)
+    paint_map = _paint_team_map(
+        admin_id, machine_ids={l.location_id for l in logs if l.location_id},
+        date_from=min((l.date for l in logs), default=None),
+        date_to=max((l.date for l in logs), default=None),
+    ) if logs else {}
     rows = []
     total_tmp = 0
-    for idx, log in enumerate(qs, start=1):
+    for idx, log in enumerate(logs, start=1):
         # TMP = actual linked-employee count for this row, not the legacy
         # stored `tmp` integer (which mobile inserts default to 0).
         # Uses the prefetch_related cache — no extra query per row.
@@ -592,6 +640,7 @@ def _work_summary_json(request, admin_id):
             'work_details':  log.work_details or '—',
             'tmp':           emp_count,
             'employees':     emp_names,
+            'paint_team':    ', '.join(paint_map.get((log.location_id, log.date), [])) or '—',
             'remarks':       log.remarks or '—',
         })
 
@@ -822,7 +871,7 @@ def work_log_upsert(request):
         )
 
         if employee_ids:
-            emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id).exclude(employment_type='CONTRACT')
+            emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id).exclude(employment_type__in=_HIDDEN_EMP_TYPES)
             log.employees.set(emps)
         else:
             log.employees.clear()
@@ -898,7 +947,7 @@ def _upsert_one_worklog(row_data, admin_id, user):
     )
 
     if employee_ids:
-        emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id).exclude(employment_type='CONTRACT')
+        emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id).exclude(employment_type__in=_HIDDEN_EMP_TYPES)
         log.employees.set(emps)
     else:
         log.employees.clear()
@@ -1658,6 +1707,22 @@ def machine_monthly_report(request):
         for d in range(1, days_in_month + 1)
     ]
 
+    # Paint Team rows (same ✓ grid, from attendance at this machine).
+    _pm = _paint_team_map(
+        admin_id, machine_ids=[location.pk],
+        date_from=date_type(year, month, 1),
+        date_to=date_type(year, month, days_in_month),
+    )
+    _paint_days = {}
+    for (_mid, _d), _names in _pm.items():
+        for _n in _names:
+            _paint_days.setdefault(_n, set()).add(_d.day)
+    paint_rows = [
+        {'sl': i, 'name': n,
+         'cells': ['✓' if d in days else '' for d in range(1, days_in_month + 1)]}
+        for i, (n, days) in enumerate(sorted(_paint_days.items()), start=1)
+    ]
+
     company     = CompanySettings.get_settings(admin_id)
     month_names = [
         'January','February','March','April','May','June',
@@ -1675,6 +1740,7 @@ def machine_monthly_report(request):
         'days_in_month': days_in_month,
         'dates':         list(range(1, days_in_month + 1)),
         'emp_rows':      emp_rows,
+        'paint_rows':    paint_rows,
         'tmp_row':       tmp_row,
         'wd_row':        wd_row,
     })
@@ -1730,7 +1796,24 @@ def _build_work_summary_matrix(admin_id, year, month, location, site_flt):
         label = f"{ename} ({emp_code})" if emp_code else ename
         rows.append({'sl': sl, 'name': label, 'cells': cells})
 
-    return days_in_month, site_header, rows
+    # Paint Team rows (from attendance at this machine), appended by the
+    # exporters under a "Paint Team" separator.
+    pm = _paint_team_map(
+        admin_id, machine_ids=[location.pk],
+        date_from=date_type(year, month, 1),
+        date_to=date_type(year, month, days_in_month),
+    )
+    paint_days = {}
+    for (_mid, d), names in pm.items():
+        for n in names:
+            paint_days.setdefault(n, set()).add(d.day)
+    paint_rows = [
+        {'sl': i, 'name': n,
+         'cells': ['Present' if d in days else '' for d in range(1, days_in_month + 1)]}
+        for i, (n, days) in enumerate(sorted(paint_days.items()), start=1)
+    ]
+
+    return days_in_month, site_header, rows, paint_rows
 
 
 @login_required
@@ -1760,7 +1843,7 @@ def machine_monthly_report_export(request):
         return HttpResponse('Invalid year or month.', status=400)
 
     location = get_object_or_404(MachineLocation, pk=loc_id, admin_id=admin_id)
-    days_in_month, site_header, rows = _build_work_summary_matrix(
+    days_in_month, site_header, rows, paint_rows = _build_work_summary_matrix(
         admin_id, year, month, location, site_flt,
     )
     month_names = ['January','February','March','April','May','June',
@@ -1801,8 +1884,19 @@ def machine_monthly_report_export(request):
             ws.cell(row=ri, column=2, value=r['name'])
             for ci, val in enumerate(r['cells']):
                 ws.cell(row=ri, column=3 + ci, value=val)
+        # Paint Team block (separate section under the employee rows)
+        next_row = 5 + len(rows)
+        if paint_rows:
+            ws.cell(row=next_row, column=2, value='Paint Team').font = Font(bold=True)
+            next_row += 1
+            for r in paint_rows:
+                ws.cell(row=next_row, column=1, value=r['sl'])
+                ws.cell(row=next_row, column=2, value=r['name'])
+                for ci, val in enumerate(r['cells']):
+                    ws.cell(row=next_row, column=3 + ci, value=val)
+                next_row += 1
         # Light border + sizing
-        last_row = max(4, 4 + len(rows))
+        last_row = max(4, next_row - 1)
         last_col = 2 + days_in_month
         for rr in range(1, last_row + 1):
             for cc in range(1, last_col + 1):
@@ -1847,6 +1941,12 @@ def machine_monthly_report_export(request):
         data = [header_top, site_row, date_label_row, day_num_row]
         for r in rows:
             data.append([r['sl'], r['name']] + r['cells'])
+        paint_hdr_idx = None
+        if paint_rows:
+            paint_hdr_idx = len(data)
+            data.append(['', 'Paint Team'] + [''] * days_in_month)
+            for r in paint_rows:
+                data.append([r['sl'], r['name']] + r['cells'])
 
         # Column widths: small for sl, wide for name, even for days
         col_widths = [1.2*cm, 5*cm] + [1.1*cm] * days_in_month
@@ -1860,6 +1960,11 @@ def machine_monthly_report_export(request):
             ('ALIGN',       (2,3), (-1,-1), 'CENTER'),
             ('VALIGN',      (0,0), (-1,-1), 'MIDDLE'),
         ]))
+        if paint_hdr_idx is not None:
+            t.setStyle(TableStyle([
+                ('FONTNAME',   (0, paint_hdr_idx), (-1, paint_hdr_idx), 'Helvetica-Bold'),
+                ('BACKGROUND', (0, paint_hdr_idx), (-1, paint_hdr_idx), colors.HexColor('#F1F5F9')),
+            ]))
         doc.build([t])
         resp = HttpResponse(buf.getvalue(), content_type='application/pdf')
         resp['Content-Disposition'] = f'attachment; filename="{fname_base}.pdf"'
@@ -1896,6 +2001,12 @@ def _machine_history_entries(admin_id, machine, cap=None):
     truncated = bool(cap and total > cap)
     qs = base_qs[:cap] if cap else base_qs
 
+    qs = list(qs)
+    paint_map = _paint_team_map(
+        admin_id, machine_ids=[machine.pk],
+        date_from=min((l.date for l in qs), default=None),
+        date_to=max((l.date for l in qs), default=None),
+    ) if qs else {}
     entries = []
     for log in qs:
         emps = _attendance_qualified_emps(log.employees.all(), log.date)
@@ -1906,6 +2017,7 @@ def _machine_history_entries(admin_id, machine, cap=None):
             'work_details': log.work_details or '',
             'tmp':          len(emps),
             'employees':    [e.name for e in emps],
+            'paint_team':   paint_map.get((machine.pk, log.date), []),
             'remarks':      log.remarks or '',
             'locked':       bool(getattr(log, 'locked', False)),
         })
@@ -1989,7 +2101,7 @@ def machine_history_download(request, machine_id):
         ws.cell(row=3, column=1, value=f'Generated: {today_iso}  •  Entries: {total}').font = Font(italic=True, color='64748B')
 
         # Column headers (row 5)
-        headers = ['SL', 'Date', 'Work Details', 'TMP', 'Employees', 'Remarks']
+        headers = ['SL', 'Date', 'Work Details', 'TMP', 'Employees', 'Paint Team', 'Remarks']
         for ci, h in enumerate(headers, start=1):
             cell = ws.cell(row=5, column=ci, value=h)
             cell.font = Font(bold=True)
@@ -2003,14 +2115,15 @@ def machine_history_download(request, machine_id):
             ws.cell(row=ri, column=3, value=entry['work_details']).alignment = Alignment(wrap_text=True, vertical='top')
             ws.cell(row=ri, column=4, value=entry['tmp']).alignment = Alignment(horizontal='center')
             ws.cell(row=ri, column=5, value=', '.join(entry['employees'])).alignment = Alignment(wrap_text=True, vertical='top')
-            ws.cell(row=ri, column=6, value=entry['remarks']).alignment = Alignment(wrap_text=True, vertical='top')
+            ws.cell(row=ri, column=6, value=', '.join(entry['paint_team'])).alignment = Alignment(wrap_text=True, vertical='top')
+            ws.cell(row=ri, column=7, value=entry['remarks']).alignment = Alignment(wrap_text=True, vertical='top')
 
         last_row = max(5, 5 + len(entries))
         for rr in range(5, last_row + 1):
             for cc in range(1, len(headers) + 1):
                 ws.cell(row=rr, column=cc).border = border
 
-        widths = [6, 14, 42, 8, 42, 30]
+        widths = [6, 14, 42, 8, 42, 30, 30]
         for i, w in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(i)].width = w
 
@@ -2061,7 +2174,7 @@ def machine_history_download(request, machine_id):
             safe = (txt or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
             return Paragraph(safe or '—', cell_style)
 
-        headers = ['SL', 'Date', 'Work Details', 'TMP', 'Employees', 'Remarks']
+        headers = ['SL', 'Date', 'Work Details', 'TMP', 'Employees', 'Paint Team', 'Remarks']
         data = [headers]
         for i, entry in enumerate(entries, start=1):
             data.append([
@@ -2070,9 +2183,10 @@ def machine_history_download(request, machine_id):
                 _wrap(entry['work_details']),
                 str(entry['tmp']),
                 _wrap(', '.join(entry['employees'])),
+                _wrap(', '.join(entry['paint_team'])),
                 _wrap(entry['remarks']),
             ])
-        col_widths = [1.0*cm, 2.4*cm, 8.0*cm, 1.2*cm, 8.0*cm, 6.0*cm]
+        col_widths = [1.0*cm, 2.4*cm, 7.0*cm, 1.2*cm, 6.5*cm, 4.5*cm, 5.0*cm]
         t = Table(data, colWidths=col_widths, repeatRows=1)
         t.setStyle(TableStyle([
             ('FONTNAME',   (0, 0), (-1, 0), 'Helvetica-Bold'),

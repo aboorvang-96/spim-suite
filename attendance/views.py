@@ -100,6 +100,8 @@ def index(request):
             # Contract Employees are listed in their own section; marking and
             # calculations are identical to regular employees.
             'isContract': bool(emp.is_contract),
+            # Paint Team: its own section after Contract; no salary figures.
+            'isPaintTeam': bool(emp.is_paint_team),
         })
 
     # Read-only Projects registry for the Add-Machine modal's site dropdown

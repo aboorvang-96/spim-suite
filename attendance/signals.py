@@ -97,6 +97,13 @@ def sync_expense_from_attendance(sender, instance, **kwargs):
                 reference=marker,
             )
 
+            # Salary→Expense sync is for Regular / Contract only. Paint Team
+            # attendance never produces a Transaction (and any stray marker
+            # row, e.g. from a type flip, is removed).
+            if getattr(instance.employee, 'employment_type', None) not in ('REGULAR', 'CONTRACT'):
+                existing_qs.delete()
+                return
+
             amount = compute_daily_salary_for_attendance(instance)
             site = _resolve_site(instance)
 

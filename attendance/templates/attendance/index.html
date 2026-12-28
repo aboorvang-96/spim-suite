@@ -617,6 +617,25 @@
                                     onclick="toggleConDownloadMenu(); exportContractRegisterPDF();">PDF</button>
                         </div>
                     </div>
+                    <!-- Paint Team report: same site-grouped layout as Contract,
+                         but with no Salary column / Total Salary line. -->
+                    <div style="position:relative; display:inline-block;">
+                        <button type="button" id="paintDownloadBtn" class="btn btn-secondary btn-sm"
+                                onclick="togglePaintDownloadMenu(event)">Download Paint Team Summary &#9662;</button>
+                        <div id="paintDownloadMenu" role="menu"
+                             style="display:none; position:absolute; top:100%; right:0; margin-top:4px;
+                                    background:#fff; border:1px solid #e5e7eb; border-radius:6px;
+                                    box-shadow:0 4px 14px rgba(0,0,0,0.08); z-index:100; min-width:140px;">
+                            <button type="button"
+                                    style="display:block; width:100%; text-align:left; padding:0.55rem 0.9rem;
+                                           border:none; background:transparent; cursor:pointer; font-size:0.9rem;"
+                                    onclick="togglePaintDownloadMenu(); exportPaintTeamRegisterExcel();">Excel</button>
+                            <button type="button"
+                                    style="display:block; width:100%; text-align:left; padding:0.55rem 0.9rem;
+                                           border:none; background:transparent; cursor:pointer; font-size:0.9rem;"
+                                    onclick="togglePaintDownloadMenu(); exportPaintTeamRegisterPDF();">PDF</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -1455,11 +1474,12 @@ function loadBulkAttendanceTable() {
     // server returns employees name-ordered). "Employees" header shows only
     // when vehicles also exist; "Vehicles" header is omitted when there are
     // none — no empty headings.
-    const people    = targetEmps.filter(e => !e.isVehicle && !e.isContract);
+    const people    = targetEmps.filter(e => !e.isVehicle && !e.isContract && !e.isPaintTeam);
     const vehicles  = targetEmps.filter(e => e.isVehicle);
     const contracts = targetEmps.filter(e => e.isContract && !e.isVehicle);
+    const paintTeam = targetEmps.filter(e => e.isPaintTeam && !e.isVehicle);
 
-    if (people.length && (vehicles.length || contracts.length)) appendGroupHeader('Employees');
+    if (people.length && (vehicles.length || contracts.length || paintTeam.length)) appendGroupHeader('Employees');
     people.forEach(appendEmpRow);
     if (vehicles.length) {
         appendGroupHeader('Vehicles');
@@ -1469,6 +1489,11 @@ function loadBulkAttendanceTable() {
     if (contracts.length) {
         appendGroupHeader('Contract Employees');
         contracts.forEach(appendEmpRow);
+    }
+    // Paint Team: fourth section, plain rows, same row UX.
+    if (paintTeam.length) {
+        appendGroupHeader('Paint Team');
+        paintTeam.forEach(appendEmpRow);
     }
 
     applyAttendanceLocks();  // lock already-marked rows for the selected date
@@ -4102,7 +4127,8 @@ function _buildRegisterMatrix(cycle, opts) {
         const isVeh = !!e.isVehicle;
         if (scope === 'vehicles') return isVeh;
         if (scope === 'contracts') return !isVeh && !!e.isContract;
-        if (scope === 'employees') return !isVeh && !e.isContract;
+        if (scope === 'paintteam') return !isVeh && !!e.isPaintTeam;
+        if (scope === 'employees') return !isVeh && !e.isContract && !e.isPaintTeam;
         return true;  // 'all' / unknown → no filter
     });
     let records = loadAttendance().filter(r => r.date >= fromDate && r.date <= toDate);
@@ -4386,6 +4412,12 @@ const _REGISTER_SCOPE = {
         filePrefix: 'contract_attendance_register_',
         emptyMsg:   'No contract employees match the selected Site/Machine in this cycle. Nothing to download.',
     },
+    paintteam: {
+        title:      'MONTHLY PAINT TEAM ATTENDANCE REGISTER',
+        idHeader:   'EMP ID / EMP NAME',
+        filePrefix: 'paint_team_attendance_register_',
+        emptyMsg:   'No Paint Team employees match the selected Site/Machine in this cycle. Nothing to download.',
+    },
 };
 
 // Sum the salaries of ONLY the rows this scoped report will render. The
@@ -4437,12 +4469,15 @@ function _runRegisterExport(scope, format) {
           try {
             // Admin + failure → abort with a visible alert; never emit
             // a Salary-less register for an admin.
-            const gate = _registerSalaryGate(rawSalary);
+            // Paint Team is outside Salary Management: its report carries no
+            // salary, so it must not depend on (or be blocked by) the salary fetch.
+            const gate = (scope === 'paintteam') ? { abort: false, data: null } : _registerSalaryGate(rawSalary);
             if (gate.abort) return;
             const salaryData = gate.data;
-            if (scope === 'contracts') {
+            if (scope === 'contracts' || scope === 'paintteam') {
                 // Site-grouped Status/Machine layout (own builder + renderers).
-                const report = _buildContractSiteReport(cycle, { siteId: siteF, machineId: machF }, salWin, salaryData);
+                // Paint Team: same layout, salaryData=null → no Salary column / Total Salary line.
+                const report = _buildContractSiteReport(cycle, { siteId: siteF, machineId: machF, group: scope }, salWin, salaryData);
                 if (report.sections.length === 0 || (report.filtered && report.dates.length === 0)) {
                     _regAlert(cfg.emptyMsg, 'error');
                     return;
@@ -4770,7 +4805,8 @@ function _buildContractSiteReport(cycle, opts, salWin, salaryData) {
     const fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
     const toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
 
-    const emps   = loadEmployees().filter(e => !e.isVehicle && e.isContract);
+    const isPaintGroup = (opts && opts.group) === 'paintteam';
+    const emps   = loadEmployees().filter(e => !e.isVehicle && (isPaintGroup ? e.isPaintTeam : e.isContract));
     const empKey = e => (e.id && String(e.id)) || String(e.pk || '');
     const recKey = r => (r.empId && String(r.empId)) || String(r.empPk || '');
     const empByKey = {};
@@ -5131,6 +5167,8 @@ function exportVehicleRegisterExcel(){ _runRegisterExport('vehicles',  'xlsx'); 
 function exportVehicleRegisterPDF()  { _runRegisterExport('vehicles',  'pdf');  }
 function exportContractRegisterExcel(){ _runRegisterExport('contracts', 'xlsx'); }
 function exportContractRegisterPDF()  { _runRegisterExport('contracts', 'pdf');  }
+function exportPaintTeamRegisterExcel(){ _runRegisterExport('paintteam', 'xlsx'); }
+function exportPaintTeamRegisterPDF()  { _runRegisterExport('paintteam', 'pdf');  }
 
 // Vehicle download dropdown (Excel / PDF). Toggle + outside-click close.
 function toggleVehDownloadMenu(evt) {
@@ -5159,6 +5197,23 @@ function toggleConDownloadMenu(evt) {
 document.addEventListener('click', function(e) {
     const m = document.getElementById('conDownloadMenu');
     const btn = document.getElementById('conDownloadBtn');
+    if (m && m.style.display === 'block' &&
+        !(btn && (btn === e.target || btn.contains(e.target))) &&
+        !m.contains(e.target)) {
+        m.style.display = 'none';
+    }
+});
+
+// Paint Team download dropdown (Excel / PDF). Same behaviour as the Contract one.
+function togglePaintDownloadMenu(evt) {
+    if (evt) evt.stopPropagation();
+    const m = document.getElementById('paintDownloadMenu');
+    if (!m) return;
+    m.style.display = (m.style.display === 'block' ? 'none' : 'block');
+}
+document.addEventListener('click', function(e) {
+    const m = document.getElementById('paintDownloadMenu');
+    const btn = document.getElementById('paintDownloadBtn');
     if (m && m.style.display === 'block' &&
         !(btn && (btn === e.target || btn.contains(e.target))) &&
         !m.contains(e.target)) {

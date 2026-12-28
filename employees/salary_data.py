@@ -16,7 +16,7 @@ class SalaryData:
         from attendance.models import AttendanceRecord
         from .models import Employee, SalaryUpdate
 
-        self.employees = list(Employee.objects.filter(admin_id=admin_id))
+        self.employees = list(Employee.objects.filter(admin_id=admin_id).exclude(employment_type='PAINT_TEAM'))
 
         # Model default ordering, as the per-cycle queries used.
         self.records = list(

@@ -93,6 +93,10 @@ class Employee(models.Model):
     EMPLOYMENT_TYPE_CHOICES = (
         ('REGULAR',  'Regular Employee'),
         ('CONTRACT', 'Contract Employee'),
+        # Paint Team: its own top-level category. Attendance only — never in
+        # Salary Management, the Salary→Expense sync, or the Projects
+        # Employees column (they get a separate "Paint Team" column).
+        ('PAINT_TEAM', 'Paint Team'),
     )
     employment_type  = models.CharField(
         max_length=10, choices=EMPLOYMENT_TYPE_CHOICES, default='REGULAR', db_index=True,
@@ -132,6 +136,10 @@ class Employee(models.Model):
     @property
     def is_contract(self):
         return self.employment_type == 'CONTRACT' and not self.is_vehicle
+
+    @property
+    def is_paint_team(self):
+        return self.employment_type == 'PAINT_TEAM' and not self.is_vehicle
 
     @property
     def has_bank_details(self):

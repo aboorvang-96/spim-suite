@@ -36,11 +36,11 @@ def _sync_employee_location(employee, user):
 def _generate_employee_id(admin_id, employment_type='REGULAR'):
     """Return the next available employee ID for the given tenant.
 
-    REGULAR -> SPIMxxx, CONTRACT -> CONxxx. The two sequences are
+    REGULAR -> SPIMxxx, CONTRACT -> CONxxx, PAINT_TEAM -> PTxxx. The sequences are
     independent: max existing number with that prefix + 1, zero-padded to 3
     digits (it widens by itself past 999).
     """
-    prefix = 'CON' if employment_type == 'CONTRACT' else 'SPIM'
+    prefix = {'CONTRACT': 'CON', 'PAINT_TEAM': 'PT'}.get(employment_type, 'SPIM')
     existing_ids = Employee.objects.filter(admin_id=admin_id).values_list('employee_id', flat=True)
     max_num = 0
     for eid in existing_ids:
@@ -225,9 +225,10 @@ def employee_list(request):
     # One-shot prefill for the Add Employee modal after a validation error.
     add_prefill = request.session.pop('add_employee_prefill', None)
     return render(request, 'employees/list.html', {
-        'employees':           qs.filter(is_vehicle=False).exclude(employment_type='CONTRACT'),
+        'employees':           qs.filter(is_vehicle=False).exclude(employment_type__in=('CONTRACT', 'PAINT_TEAM')),
         'vehicles':            qs.filter(is_vehicle=True),
         'contract_employees':  qs.filter(is_vehicle=False, employment_type='CONTRACT'),
+        'paint_team_employees': qs.filter(is_vehicle=False, employment_type='PAINT_TEAM'),
         'all_employees':       Employee.objects.filter(admin_id=admin_id).order_by('name'),
         'locations':           locations,
         'sites':               sites,
@@ -237,6 +238,7 @@ def employee_list(request):
         'location_sites_json': _location_sites_json(request.user),
         'next_employee_id':    _generate_employee_id(admin_id),
         'next_contract_employee_id': _generate_employee_id(admin_id, 'CONTRACT'),
+        'next_paint_team_employee_id': _generate_employee_id(admin_id, 'PAINT_TEAM'),
         'preview_password':    _generate_app_password(),
         # Global masters — consumed by the four <datalist>s in the template.
         'master_roles':        _dedup_sorted(role_pool),
@@ -259,9 +261,10 @@ def add_employee(request):
 
             # Employment Type (Regular default). A Contract employee is
             # never a Vehicle and gets a CONxxx id.
-            emp_type = 'CONTRACT' if (request.POST.get('employment_type') or '').upper() == 'CONTRACT' else 'REGULAR'
+            _posted = (request.POST.get('employment_type') or '').upper()
+            emp_type = _posted if _posted in ('CONTRACT', 'PAINT_TEAM') else 'REGULAR'
             employee.employment_type = emp_type
-            if emp_type == 'CONTRACT':
+            if emp_type in ('CONTRACT', 'PAINT_TEAM'):
                 employee.is_vehicle = False
 
             # Auto-generate Employee ID if blank, ensure uniqueness
@@ -433,7 +436,7 @@ def employee_edit_ajax(request, pk):
     # Employee Type (Regular/Contract). Only changed when posted; the
     # existing employee_id is deliberately NOT renumbered on a flip.
     posted_type = (request.POST.get('employment_type') or '').strip().upper()
-    if posted_type in ('REGULAR', 'CONTRACT') and not employee.is_vehicle:
+    if posted_type in ('REGULAR', 'CONTRACT', 'PAINT_TEAM') and not employee.is_vehicle:
         employee.employment_type = posted_type
     posted_pw = request.POST.get('mobile_app_password', employee.mobile_app_password).strip()
     if posted_pw and posted_pw != employee.mobile_app_password:
@@ -706,6 +709,7 @@ def employee_list_json(request):
             # rows under a "Vehicles" heading. Marking/saving is unaffected.
             'isVehicle':    bool(getattr(emp, 'is_vehicle', False)),
             'isContract':   bool(emp.is_contract),
+            'isPaintTeam':  bool(emp.is_paint_team),
         })
     return JsonResponse({'employees': emp_list})
 
@@ -806,7 +810,8 @@ def compute_cycle_salary_total(admin_id, cycle_start, cycle_end, is_vehicle=None
     """
     from decimal import Decimal
     target_date = cycle_end.replace(day=1)
-    queryset = Employee.objects.filter(admin_id=admin_id)
+    # Paint Team is outside Salary Management entirely.
+    queryset = Employee.objects.filter(admin_id=admin_id).exclude(employment_type='PAINT_TEAM')
     if is_vehicle is not None:
         queryset = queryset.filter(is_vehicle=is_vehicle)
     # contract=True -> only Contract Employees; False -> everyone except them.
@@ -942,7 +947,8 @@ def salary_dashboard(request):
         f_search = request.GET.get('search', '').lower()
 
         admin_id = get_admin_id(request.user)
-        queryset = Employee.objects.filter(admin_id=admin_id).order_by('name')
+        # Paint Team is never part of Salary Management.
+        queryset = Employee.objects.filter(admin_id=admin_id).exclude(employment_type='PAINT_TEAM').order_by('name')
         
         # Apply filters if provided
         if f_location:
@@ -1236,7 +1242,7 @@ def _salary_report_response(request, is_vehicle=False, fmt=None):
     f_search   = (request.GET.get('search', '') or '').lower()
 
     admin_id = get_admin_id(request.user)
-    queryset = Employee.objects.filter(admin_id=admin_id, is_vehicle=is_vehicle).order_by('name')
+    queryset = Employee.objects.filter(admin_id=admin_id, is_vehicle=is_vehicle).exclude(employment_type='PAINT_TEAM').order_by('name')
     if not is_vehicle:
         # Contract Employees have their own section; keep this report to
         # regular employees exactly as before.
@@ -1593,6 +1599,9 @@ def compute_daily_salary_for_attendance(attendance):
     from accounts.cycle_utils import get_cycle_ending_in_month
 
     emp = attendance.employee
+    # Paint Team is outside Salary Management: attendance never accrues pay.
+    if getattr(emp, 'employment_type', None) == 'PAINT_TEAM':
+        return Decimal('0.00')
     is_daily = getattr(emp, 'salary_type', 'base_salary') == 'daily_basis'
     base = Decimal(str(emp.base_salary or 0))
     weight = _attendance_day_weight(attendance.status, is_daily)
@@ -1849,7 +1858,7 @@ def manage_ajax(request):
             # batch. Attendance-driven earnings + salary_record.net_pay
             # already handle "no attendance = ₹0", so it is safe to include
             # every dashboard row.
-            active_emps = Employee.objects.filter(admin_id=admin_id)
+            active_emps = Employee.objects.filter(admin_id=admin_id).exclude(employment_type='PAINT_TEAM')
             if not active_emps.exists():
                 return JsonResponse({
                     'success': False,
@@ -2247,7 +2256,7 @@ def generate_salary_expenses(request):
         account_val       = data.get('account', '').strip()
 
         # Resolve all employees belonging to this tenant
-        tenant_employees = Employee.objects.filter(admin_id=admin_id)
+        tenant_employees = Employee.objects.filter(admin_id=admin_id).exclude(employment_type='PAINT_TEAM')
 
         salary_records = SalaryUpdate.objects.filter(
             employee__in=tenant_employees,

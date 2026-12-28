@@ -62,7 +62,9 @@ def apply_worklog_sideeffect(record, prev_machine_id, user):
 
     # Contract employees are never shown in Projects: skip the WorkLog M2M
     # and strip them from any WorkLog they were on (e.g. flipped from Regular).
-    if getattr(record.employee, 'employment_type', None) == 'CONTRACT':
+    # Paint Team is skipped the same way: it has its own Projects column fed
+    # straight from attendance, never from the WorkLog M2M.
+    if getattr(record.employee, 'employment_type', None) in ('CONTRACT', 'PAINT_TEAM'):
         for mid in {prev_machine_id, new_machine_id}:
             _remove_from_worklog(admin_id, record.date, mid, record.employee)
         return

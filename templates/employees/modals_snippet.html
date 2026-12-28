@@ -175,6 +175,7 @@ Included by list.html.
                         <select name="employment_type" id="edit-emp-type" class="modal-input">
                             <option value="REGULAR">Regular Employee</option>
                             <option value="CONTRACT">Contract Employee</option>
+                            <option value="PAINT_TEAM">Paint Team</option>
                         </select>
                     </div>
                 </div>
@@ -490,7 +491,7 @@ function openEmpDetailsModal(id, name, empId, role, location, site, salary, pass
     }
     var edmType = document.getElementById('edm-type');
     if (edmType) {
-        edmType.innerText = empType === 'CONTRACT' ? 'Contract Employee' : (empType === 'REGULAR' ? 'Regular Employee' : '—');
+        edmType.innerText = empType === 'CONTRACT' ? 'Contract Employee' : (empType === 'PAINT_TEAM' ? 'Paint Team' : (empType === 'REGULAR' ? 'Regular Employee' : '—'));
         document.getElementById('edm-type-wrap').style.visibility = empType ? 'visible' : 'hidden';
     }
     openModal('emp-details-modal');
@@ -569,7 +570,7 @@ function openEditEmpModal() {
     if (clrWrap) clrWrap.style.display = d.photoUrl ? '' : 'none';
     var typeEl = document.getElementById('edit-emp-type');
     if (typeEl) {
-        typeEl.value = d.empType === 'CONTRACT' ? 'CONTRACT' : 'REGULAR';
+        typeEl.value = (d.empType === 'CONTRACT' || d.empType === 'PAINT_TEAM') ? d.empType : 'REGULAR';
         // Vehicles carry no employee type: hide the field and don't submit it.
         typeEl.disabled = !d.empType;
         document.getElementById('edit-emp-type-wrap').style.visibility = d.empType ? 'visible' : 'hidden';

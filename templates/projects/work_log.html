@@ -429,6 +429,7 @@
                         <th style="width:200px;">Work Details</th>
                         <th style="width:60px;">TMP</th>
                         <th style="width:280px;">Employees</th>
+                        <th style="width:200px;">Paint Team</th>
                         <th style="width:150px;">Remarks</th>
                         <th style="width:80px;text-align:right;">Actions</th>
                     </tr>
@@ -671,6 +672,7 @@
                             <th style="width:260px;">Work Details</th>
                             <th style="width:60px;">TMP</th>
                             <th style="width:280px;">Employees</th>
+                            <th style="width:200px;">Paint Team</th>
                             <th style="width:180px;">Remarks</th>
                         </tr>
                     </thead>
@@ -1097,7 +1099,7 @@ function renderSiteMachineTable(site, visibleMachines, noMachineEmps) {
         const names = noMachList.map(escHtml).join(', ');
         bodyRows += `
             <tr class="wl-nomachine-row">
-                <td colspan="8" style="padding:.5rem .75rem;font-size:.75rem;color:#92400e;background:#fffbeb;">
+                <td colspan="9" style="padding:.5rem .75rem;font-size:.75rem;color:#92400e;background:#fffbeb;">
                     <strong>No machine entered.</strong>
                     Attendance marked for this site: ${names}.
                 </td>
@@ -1117,6 +1119,7 @@ function renderSiteMachineTable(site, visibleMachines, noMachineEmps) {
                     <th style="min-width:180px;">Work Details</th>
                     <th style="min-width:62px;">TMP</th>
                     <th style="min-width:130px;">Employees</th>
+                    <th style="min-width:110px;">Paint Team</th>
                     <th style="min-width:110px;">Remarks</th>
                     <th style="min-width:90px;text-align:right;">Actions</th>
                 </tr>
@@ -1183,6 +1186,7 @@ function renderMachineRow(m, dateVal, siteId) {
         <td>
             ${buildEmpDropdown(m.id, empIds, tmp)}
         </td>
+        <td class="wl-paint-cell" style="font-size:.74rem;color:#334155;">${escHtml((entry.paint_team_names || []).join(', ') || '—')}</td>
         <td>
             <input type="text" class="wl-input" id="rmk-${m.id}"
                 value="${escAttr(remarks)}" placeholder="Remarks…" oninput="dirtyRows.add(${m.id})" ${dis}>
@@ -2147,6 +2151,7 @@ function renderMachineHistoryTable(data) {
             <td class="mh-wd-cell">${escHtml(e.work_details || '—')}</td>
             <td style="font-weight:700;color:#059669;text-align:center;">${e.tmp}</td>
             <td class="mh-emps-cell" title="${escAttr(empsFull)}">${escHtml(empsFull || '—')}</td>
+            <td class="mh-emps-cell">${escHtml((e.paint_team || []).join(', ') || '—')}</td>
             <td>${escHtml(e.remarks || '—')}</td>
         </tr>`;
     }).join('');
@@ -2236,7 +2241,7 @@ function _removeSummaryRow(logId) {
 function renderSummaryTable() {
     const tbody = document.getElementById('summary-tbody');
     if (!summaryRows.length) {
-        tbody.innerHTML = `<tr><td colspan="9" style="padding:3rem;text-align:center;color:#94a3b8;">No records match the selected filters.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="10" style="padding:3rem;text-align:center;color:#94a3b8;">No records match the selected filters.</td></tr>`;
         return;
     }
     tbody.innerHTML = summaryRows.map(r => {
@@ -2261,6 +2266,7 @@ function renderSummaryTable() {
             <td class="sum-wd-cell">${escHtml(r.work_details)}</td>
             <td style="font-weight:700;color:#059669;text-align:center;">${r.tmp}</td>
             <td class="sum-emps-cell" title="${escAttr(empsFull)}">${escHtml(r.employees)}</td>
+            <td class="sum-emps-cell" title="${escAttr(r.paint_team && r.paint_team !== '—' ? r.paint_team : '')}">${escHtml(r.paint_team || '—')}</td>
             <td>${escHtml(r.remarks)}</td>
             <td style="text-align:right;">${delBtn}</td>
         </tr>`;
@@ -2460,7 +2466,7 @@ function generatePDF() {
 
     if (isLog) {
         const dateVal = document.getElementById('wl-date').value;
-        const head = [['SL', 'Location', 'Site', 'Date', 'Work Details', 'TMP', 'Employees', 'Remarks']];
+        const head = [['SL', 'Location', 'Site', 'Date', 'Work Details', 'TMP', 'Employees', 'Paint Team', 'Remarks']];
         const body = Object.values(logMap).map((e, i) => [
             i + 1,
             e.location_name || '—',
@@ -2469,12 +2475,13 @@ function generatePDF() {
             (e.work_details || '—').substring(0, 60),
             e.tmp || 0,
             (e.employee_names || []).join(', ') || '—',
+            (e.paint_team_names || []).join(', ') || '—',
             e.remarks || '—',
         ]);
         doc.autoTable({ startY: 25, head, body, theme: 'grid', styles: { fontSize: 7, cellPadding: 2 }, headStyles: { fillColor: [30,41,59] } });
     } else {
-        const head = [['SL', 'Date', 'Location', 'Client / Site', 'Work Details', 'TMP', 'Employees', 'Remarks']];
-        const body = summaryRows.map(r => [r.sl, r.date, r.location_name, r.client_site_label || r.site, (r.work_details||'—').substring(0,60), r.tmp, r.employees||'—', r.remarks||'—']);
+        const head = [['SL', 'Date', 'Location', 'Client / Site', 'Work Details', 'TMP', 'Employees', 'Paint Team', 'Remarks']];
+        const body = summaryRows.map(r => [r.sl, r.date, r.location_name, r.client_site_label || r.site, (r.work_details||'—').substring(0,60), r.tmp, r.employees||'—', r.paint_team||'—', r.remarks||'—']);
         doc.autoTable({ startY: 25, head, body, theme: 'grid', styles: { fontSize: 7, cellPadding: 2 }, headStyles: { fillColor: [30,41,59] } });
     }
 
@@ -2497,6 +2504,7 @@ function generateExcel() {
             'Work Details': e.work_details || '',
             'TMP':          e.tmp || 0,
             'Employees':    (e.employee_names || []).join(', '),
+            'Paint Team':   (e.paint_team_names || []).join(', '),
             'Remarks':      e.remarks || '',
         }));
     } else {
@@ -2508,6 +2516,7 @@ function generateExcel() {
             'Work Details':  r.work_details || '',
             'TMP':           r.tmp,
             'Employees':     r.employees || '',
+            'Paint Team':    (r.paint_team && r.paint_team !== '—') ? r.paint_team : '',
             'Remarks':       r.remarks || '',
         }));
     }
@@ -2691,7 +2700,7 @@ function renderReportPreview(d) {
             <strong>Period:</strong> ${d.month_name} ${d.year}
         </div>`;
 
-    if (!d.emp_rows.length) {
+    if (!d.emp_rows.length && !(d.paint_rows || []).length) {
         document.getElementById('report-preview-wrap').style.display = 'none';
         document.getElementById('report-empty-msg').style.display    = '';
         return;
@@ -2717,6 +2726,21 @@ function renderReportPreview(d) {
         });
         tbody += '</tr>';
     });
+
+    // Paint Team block (separate section under the employee rows)
+    if ((d.paint_rows || []).length) {
+        tbody += `<tr style="background:#f1f5f9;font-weight:700;"><td style="${tdS()}"></td>
+            <td style="${tdS()}" colspan="${N + 1}">Paint Team</td></tr>`;
+        d.paint_rows.forEach(row => {
+            tbody += `<tr>
+                <td style="${tdS()}text-align:center;">${row.sl}</td>
+                <td style="${tdS()}font-weight:600;">${escHtml(row.name)}</td>`;
+            row.cells.forEach(c => {
+                tbody += `<td style="${tdS()}text-align:center;color:${c ? '#059669' : '#94a3b8'};">${c}</td>`;
+            });
+            tbody += '</tr>';
+        });
+    }
 
     // TMP row
     tbody += `<tr style="background:#f8fafc;font-weight:700;">
