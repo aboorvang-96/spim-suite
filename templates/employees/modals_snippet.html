@@ -5,7 +5,15 @@ Included by list.html.
 
 <style>
 /* Employee Details card with a photo: cover image + dark overlay. */
-#emp-details-modal .modal.has-photo { background-size: cover; background-position: center; }
+#emp-details-modal .modal.has-photo { background: #0f172a !important; }
+/* Photo + overlay live on a dedicated layer (set via --edm-photo) so no
+   other background rule on .modal can hide it. */
+#emp-details-modal .modal.has-photo::before {
+    content: ''; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+    background-image: linear-gradient(rgba(0,0,0,0.55), rgba(0,0,0,0.55)), var(--edm-photo);
+    background-size: cover; background-position: center; background-repeat: no-repeat;
+}
+#emp-details-modal .modal.has-photo > * { position: relative; z-index: 1; }
 #emp-details-modal .modal.has-photo .modal-header,
 #emp-details-modal .modal.has-photo .modal-body,
 #emp-details-modal .modal.has-photo .modal-footer { background: transparent; border-color: rgba(255,255,255,.2); }
@@ -465,10 +473,10 @@ function openEmpDetailsModal(id, name, empId, role, location, site, salary, pass
     if (edmCard) {
         if (photoUrl) {
             edmCard.classList.add('has-photo');
-            edmCard.style.backgroundImage = 'linear-gradient(rgba(0,0,0,0.55), rgba(0,0,0,0.55)), url("' + String(photoUrl).replace(/"/g, '%22') + '")';
+            edmCard.style.setProperty('--edm-photo', 'url("' + String(photoUrl).replace(/"/g, '%22') + '")');
         } else {
             edmCard.classList.remove('has-photo');
-            edmCard.style.backgroundImage = '';
+            edmCard.style.removeProperty('--edm-photo');
         }
     }
     var edmType = document.getElementById('edm-type');
