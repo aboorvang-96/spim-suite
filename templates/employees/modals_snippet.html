@@ -172,11 +172,15 @@ Included by list.html.
                     </div>
                     <div id="edit-emp-type-wrap">
                         <label class="modal-label">Employee Type</label>
-                        <select name="employment_type" id="edit-emp-type" class="modal-input">
+                        <select name="employment_type" id="edit-emp-type" class="modal-input" onchange="syncEditEmpRate()">
                             <option value="REGULAR">Regular Employee</option>
                             <option value="CONTRACT">Contract Employee</option>
                             <option value="PAINT_TEAM">Paint Team</option>
                         </select>
+                    </div>
+                    <div id="edit-emp-rate-wrap" style="display:none;">
+                        <label class="modal-label">Daily Rate (₹)</label>
+                        <input type="number" step="0.01" min="0" name="daily_rate" id="edit-emp-rate" class="modal-input" placeholder="per-day rate" disabled>
                     </div>
                 </div>
             </div>
@@ -575,8 +579,23 @@ function openEditEmpModal() {
         typeEl.disabled = !d.empType;
         document.getElementById('edit-emp-type-wrap').style.visibility = d.empType ? 'visible' : 'hidden';
     }
+    var rateEl = document.getElementById('edit-emp-rate');
+    if (rateEl) rateEl.value = (d.salary && parseFloat(d.salary) > 0) ? d.salary : '';
+    syncEditEmpRate();
     closeModal('emp-details-modal');
     openModal('editEmpModal');
+}
+
+// Paint Team is paid per day: show the Daily Rate (stored as Employee.base_salary)
+// only when the type is Paint Team; a hidden input is disabled so it isn't submitted.
+function syncEditEmpRate() {
+    var t = document.getElementById('edit-emp-type');
+    var wrap = document.getElementById('edit-emp-rate-wrap');
+    var inp = document.getElementById('edit-emp-rate');
+    if (!t || !wrap || !inp) return;
+    var on = (t.value === 'PAINT_TEAM') && !t.disabled;
+    wrap.style.display = on ? '' : 'none';
+    inp.disabled = !on;
 }
 
 document.addEventListener('DOMContentLoaded', function() {

@@ -4471,7 +4471,7 @@ function _runRegisterExport(scope, format) {
             // a Salary-less register for an admin.
             // Paint Team is outside Salary Management: its report carries no
             // salary, so it must not depend on (or be blocked by) the salary fetch.
-            const gate = (scope === 'paintteam') ? { abort: false, data: null } : _registerSalaryGate(rawSalary);
+            const gate = (scope === 'paintteam') ? { abort: false, data: null } : _registerSalaryGate(rawSalary);   // Paint Team computes its own weekly salary
             if (gate.abort) return;
             const salaryData = gate.data;
             if (scope === 'contracts' || scope === 'paintteam') {
@@ -4484,7 +4484,11 @@ function _runRegisterExport(scope, format) {
                 }
                 const cCfg = {
                     title: cfg.title, idHeader: cfg.idHeader, filePrefix: cfg.filePrefix,
-                    cycle: cycle, report: report, salaryData: salaryData,
+                    cycle: cycle, report: report,
+                    // Paint Team: truthy marker turns the Salary column on; the
+                    // figures come from the report's own weekly computation.
+                    salaryData: (scope === 'paintteam') ? { paintTeam: true } : salaryData,
+                    totalLabel: (scope === 'paintteam') ? 'Paint Team Total Salary' : 'Total Salary',
                     siteLabel: siteLabel, machineLabel: machineLabel,
                 };
                 if (format === 'xlsx') _renderContractExcel(cCfg);
@@ -4898,6 +4902,22 @@ function _buildContractSiteReport(cycle, opts, salWin, salaryData) {
         });
     }
 
+    // ── Paint Team salary: daily rate × paid days (Present + Week Off + ½ Half
+    //    Day, Holiday unpaid) summed over the Mon→Sun weeks of the window.
+    //    Weeks are additive, so each (employee, site) amount is the rate times
+    //    the paid days worked at that site, and the sections sum to the total.
+    const paintSal = {};   // empKey → { siteKey → rupees }
+    if (isPaintGroup) {
+        shown.forEach(r => {
+            const k = recKey(r), e = empByKey[k];
+            const w = _contractPayWeight(r.status, true);
+            if (!w || !e) return;
+            const sk = siteKeyOf(r);
+            if (!paintSal[k]) paintSal[k] = {};
+            paintSal[k][sk] = (paintSal[k][sk] || 0) + (Number(e.baseSalary) || 0) * w;
+        });
+    }
+
     // ── Sections: siteKey → empKey → { date → {s, m} }
     const secMap = {};
     shown.forEach(r => {
@@ -4938,7 +4958,9 @@ function _buildContractSiteReport(cycle, opts, salWin, salaryData) {
                 cells: cells,
                 present: t.Present, noWeekOff: t['No Week Off'], leave: t.Leave,
                 holiday: t.Holiday, weeklyOff: t['Weekly Off'], halfDay: t['Half Day'],
-                salary: (alloc[k] && alloc[k][sk]) || 0,
+                salary: isPaintGroup
+                    ? Math.round(((paintSal[k] && paintSal[k][sk]) || 0) * 100) / 100
+                    : ((alloc[k] && alloc[k][sk]) || 0),
             };
         }).sort((a, b) => a.label.localeCompare(b.label));
         const sub = { present: 0, noWeekOff: 0, leave: 0, holiday: 0, weeklyOff: 0, halfDay: 0, salary: 0 };
@@ -4992,7 +5014,7 @@ function _renderContractPDF(cfg) {
         body.push(sub);
     });
     const foot = includeSalary ? [[
-        { content: 'Total Salary', colSpan: ncols - 1, styles: { halign: 'right', fontStyle: 'bold' } },
+        { content: (cfg.totalLabel || 'Total Salary'), colSpan: ncols - 1, styles: { halign: 'right', fontStyle: 'bold' } },
         { content: _fmtRupees(rep.grand.toFixed(2)), styles: { halign: 'right', fontStyle: 'bold' } }
     ]] : undefined;
 
@@ -5129,7 +5151,7 @@ function _renderContractExcel(cfg) {
         });
         if (includeSalary) {
             const gi = aoa.length;
-            aoa.push(['Total Salary', ...pad(lastCol - 1), rep.grand]);
+            aoa.push([(cfg.totalLabel || 'Total Salary'), ...pad(lastCol - 1), rep.grand]);
             merges.push({ s: { r: gi, c: 0 }, e: { r: gi, c: lastCol - 1 } });
             for (let c = 0; c <= lastCol; c++)
                 styled.push({ r: gi, c: c, s: { font: { bold: true }, fill: { fgColor: { rgb: 'F1F5F9' } }, alignment: { horizontal: c === 0 ? 'right' : 'center' }, border: box,

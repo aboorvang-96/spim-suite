@@ -180,6 +180,26 @@
         </table>
     </div>
 
+    <!-- PAINT TEAM — weekly salary (Mon→Sun). Display only: never part of the
+         payout totals above. Filled by renderPaintTeam(). -->
+    <div id="paint-team-section" style="display:none; margin-top:1.5rem;">
+        <div class="table-container">
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:0.55rem 1rem; background:#e2e8f0; color:#0f172a; font-weight:800; letter-spacing:0.02em; text-transform:uppercase; font-size:0.78rem;">
+                <span>Paint Team <span id="pt-period" style="text-transform:none; font-weight:600; color:#475569; letter-spacing:0;"></span></span>
+                <span style="display:inline-flex; gap:6px; text-transform:none; letter-spacing:0;">
+                    <button type="button" style="padding:2px 8px; font-size:0.7rem; font-weight:600; background:transparent; border:1px solid #94a3b8; border-radius:4px; color:#334155; cursor:pointer;" onclick="downloadPaintTeamReport('pdf')" title="Download Paint Team weekly salary as PDF">Download PDF</button>
+                    <button type="button" style="padding:2px 8px; font-size:0.7rem; font-weight:600; background:transparent; border:1px solid #94a3b8; border-radius:4px; color:#334155; cursor:pointer;" onclick="downloadPaintTeamReport('xlsx')" title="Download Paint Team weekly salary as Excel">Download Excel</button>
+                </span>
+            </div>
+            <div style="overflow-x:auto;">
+                <table class="salary-table" id="paint-team-table"></table>
+            </div>
+            <div style="padding:0.4rem 1rem; font-size:0.72rem; color:#64748b;">
+                Daily Rate × (Present + Week Off + ½ Half Day) per Mon→Sun week; Holiday is not paid. Not included in the Total Payout above.
+            </div>
+        </div>
+    </div>
+
 </div>
 
 <!-- Edit Modal -->
@@ -566,6 +586,7 @@
             updateStats(data.stats);
             updateFilterDropdowns(data.filters);
             renderTable();
+            renderPaintTeam(data.paint_team);
         } catch (e) {
             console.error(e);
             showToast("Failed to fetch data", "error");
@@ -1015,6 +1036,46 @@
     function generateExcel() {
         console.log('[salary report] generateExcel fired');
         _downloadSalaryReport('xlsx');
+    }
+
+    // Paint Team weekly salary section (display only).
+    function renderPaintTeam(pt) {
+        const sec = document.getElementById('paint-team-section');
+        if (!sec) return;
+        if (!pt || !pt.rows || !pt.rows.length) { sec.style.display = 'none'; return; }
+        const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const esc = (v) => String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+        const th = 'style="white-space:nowrap;text-align:right;"';
+        document.getElementById('pt-period').textContent = '(' + pt.cycle_start + ' → ' + pt.cycle_end + ', Mon→Sun weeks)';
+        let h = '<thead><tr><th>Emp ID</th><th>Emp Name</th><th ' + th + '>Daily Rate</th>';
+        pt.weeks.forEach(w => { h += '<th ' + th + '>' + w.label + '<br><span style="font-weight:500;font-size:0.65rem;">' + w.range + '</span></th>'; });
+        h += '<th ' + th + '>Total</th></tr></thead><tbody>';
+        pt.rows.forEach(r => {
+            h += '<tr><td>' + esc(r.emp_id) + '</td><td>' + esc(r.name) + '</td><td style="text-align:right;">' + inr(r.rate) + '</td>';
+            r.weeks.forEach((a, i) => { h += '<td style="text-align:right;" title="' + r.days[i] + ' paid day(s)">' + inr(a) + '</td>'; });
+            h += '<td style="text-align:right;font-weight:700;">' + inr(r.total) + '</td></tr>';
+        });
+        h += '<tr style="background:#f1f5f9;font-weight:800;"><td></td><td>Paint Team Weekly Total</td><td></td>';
+        pt.week_totals.forEach(t => { h += '<td style="text-align:right;">' + inr(t) + '</td>'; });
+        h += '<td style="text-align:right;">' + inr(pt.total) + '</td></tr></tbody>';
+        document.getElementById('paint-team-table').innerHTML = h;
+        sec.style.display = '';
+    }
+
+    function downloadPaintTeamReport(fmt) {
+        const getVal = (id) => { const el = document.getElementById(id); return el ? (el.value || '') : ''; };
+        const params = new URLSearchParams({
+            format: fmt, month: getVal('f-month'), year: getVal('f-year'),
+            search: getVal('f-search'), location: getVal('f-location'), site: getVal('f-site'),
+        });
+        const link = document.createElement('a');
+        link.href = "{% url 'employees:salary_paint_team_download' %}" + '?' + params.toString();
+        link.download = '';
+        link.rel = 'noopener';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(function() { if (link.parentNode) link.parentNode.removeChild(link); }, 0);
     }
 
     function downloadVehiclesReport(fmt) {

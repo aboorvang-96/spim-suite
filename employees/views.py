@@ -289,6 +289,19 @@ def add_employee(request):
             # Role + Level → SalaryStructure auto-fill (Task 5)
             _apply_role_level_salary(employee, admin_id)
 
+            # Paint Team is paid on a daily basis; Employee.base_salary is the
+            # per-day rate (no separate rate column). A typed Daily Rate wins
+            # over the role/level structure.
+            if emp_type == 'PAINT_TEAM':
+                employee.salary_type = 'daily_basis'
+                _rate = (request.POST.get('daily_rate') or '').strip()
+                if _rate:
+                    try:
+                        employee.base_salary = Decimal(_rate)
+                        employee.salary_is_custom_override = True
+                    except Exception:
+                        pass
+
             employee.save()
             _sync_employee_location(employee, request.user)
             messages.success(request, f"Employee {employee.name} added successfully.")
@@ -443,6 +456,14 @@ def employee_edit_ajax(request, pk):
         employee.mobile_app_password = posted_pw
         employee.mobile_password_hash = make_password(posted_pw)
     salary_str = request.POST.get('base_salary', '').strip()
+    # Paint Team: "Daily Rate (₹)" is Employee.base_salary read as a per-day
+    # rate; a Paint Team employee is always daily_basis.
+    if employee.employment_type == 'PAINT_TEAM' and not employee.is_vehicle:
+        employee.salary_type = 'daily_basis'
+        _daily = (request.POST.get('daily_rate') or '').strip()
+        if _daily:
+            salary_str = _daily
+            employee.salary_is_custom_override = True
     if salary_str:
         try:
             employee.base_salary = float(salary_str)
@@ -930,6 +951,187 @@ def compute_cycle_salary_by_site(admin_id, cycle_start, cycle_end, data=None, re
     return dict(by_site)
 
 
+
+# ─── Paint Team weekly salary (display + downloads only) ────────────────────
+# Paint Team is OUTSIDE the overall payout totals, payslips and the
+# Salary→Expense sync. This block only *reports*: per employee, per Mon→Sun
+# calendar week intersecting the selected 26→25 cycle:
+#     daily_rate × (Present + Week Off + 0.5 × Half Day)      (Holiday unpaid)
+# The daily rate is Employee.base_salary (it doubles as the per-day rate for
+# daily_basis employees — there is no separate rate column).
+# ────────────────────────────────────────────────────────────────────────────
+def paint_team_weeks(cycle_start, cycle_end):
+    """Mon→Sun weeks overlapping [cycle_start, cycle_end], clipped to it."""
+    weeks = []
+    ws = cycle_start - datetime.timedelta(days=cycle_start.weekday())
+    n = 1
+    while ws <= cycle_end:
+        we = ws + datetime.timedelta(days=6)
+        s_, e_ = max(ws, cycle_start), min(we, cycle_end)
+        weeks.append({
+            'n': n, 'start': s_, 'end': e_,
+            'partial': (s_ != ws or e_ != we),
+            'label': f"Week {n}",
+            'range': f"{s_:%a} {s_.day} {s_:%b} \u2192 {e_:%a} {e_.day} {e_:%b}",
+        })
+        ws += datetime.timedelta(days=7)
+        n += 1
+    return weeks
+
+
+def paint_team_cycle(month_name='', year=''):
+    """The 26→25 cycle Salary Management is showing (same rule as the page)."""
+    from accounts.cycle_utils import get_cycle_ending_in_month
+    target = None
+    if month_name and year:
+        try:
+            target = datetime.date(int(year), timezone_month_map(month_name), 1)
+        except Exception:
+            target = None
+    anchor = target or timezone.now().date().replace(day=1)
+    c = get_cycle_ending_in_month(anchor)
+    return c['start'], c['end']
+
+
+def compute_paint_team_weekly(admin_id, cycle_start, cycle_end, f_location='', f_site='', f_search=''):
+    """JSON-safe weekly salary table for Paint Team employees."""
+    from attendance.models import AttendanceRecord
+    from .paid_days import day_weight
+
+    emps = Employee.objects.filter(
+        admin_id=admin_id, employment_type='PAINT_TEAM', is_vehicle=False,
+    ).order_by('name')
+    if f_location:
+        emps = emps.filter(location=f_location)
+    if f_site:
+        from finance.services.site_cards import site_filter_q
+        emps = emps.filter(site_filter_q('site', f_site))
+    if f_search:
+        emps = emps.filter(Q(name__icontains=f_search) | Q(employee_id__icontains=f_search))
+    emps = list(emps)
+
+    weeks = paint_team_weeks(cycle_start, cycle_end)
+    today = datetime.date.today()
+    days = {e.pk: [Decimal('0')] * len(weeks) for e in emps}
+    if emps:
+        recs = AttendanceRecord.objects.filter(
+            employee_id__in=[e.pk for e in emps],
+            date__gte=cycle_start, date__lte=min(cycle_end, today),
+        ).values_list('employee_id', 'date', 'status')
+        for emp_id, d, status in recs:
+            w = day_weight(status, True)          # daily_basis weights
+            if not w:
+                continue
+            for i, wk in enumerate(weeks):
+                if wk['start'] <= d <= wk['end']:
+                    days[emp_id][i] += w
+                    break
+
+    rows, grand = [], Decimal('0')
+    week_totals = [Decimal('0')] * len(weeks)
+    for e in emps:
+        rate = Decimal(str(e.base_salary or 0))
+        amts = [(rate * d).quantize(Decimal('0.01')) for d in days[e.pk]]
+        total = sum(amts, Decimal('0'))
+        grand += total
+        for i, a in enumerate(amts):
+            week_totals[i] += a
+        rows.append({
+            'id': e.pk, 'emp_id': e.employee_id or '', 'name': e.name,
+            'site': e.site or '', 'rate': float(rate),
+            'is_daily_basis': (e.salary_type == 'daily_basis'),
+            'days': [float(d) for d in days[e.pk]],
+            'weeks': [float(a) for a in amts], 'total': float(total),
+        })
+    return {
+        'cycle_start': cycle_start.isoformat(), 'cycle_end': cycle_end.isoformat(),
+        'weeks': [{'n': w['n'], 'label': w['label'], 'range': w['range'], 'partial': w['partial']} for w in weeks],
+        'rows': rows,
+        'week_totals': [float(t) for t in week_totals],
+        'total': float(grand),
+    }
+
+
+@login_required
+def salary_paint_team_download(request):
+    """Paint Team weekly salary — Excel / PDF, same layout as the on-screen section."""
+    from io import BytesIO
+    from django.http import HttpResponse
+    fmt = (request.GET.get('format') or 'xlsx').strip().lower()
+    month_name = (request.GET.get('month') or '').strip()
+    year       = (request.GET.get('year') or '').strip()
+    admin_id   = get_admin_id(request.user)
+    cs, ce = paint_team_cycle(month_name, year)
+    data = compute_paint_team_weekly(
+        admin_id, cs, ce,
+        request.GET.get('location', ''), request.GET.get('site', ''),
+        (request.GET.get('search', '') or '').strip(),
+    )
+    period = f"{cs:%d %b %Y} - {ce:%d %b %Y}"
+    fname = f"Paint_Team_Weekly_Salary_{cs:%Y%m%d}_{ce:%Y%m%d}"
+    head = ['EMP ID', 'EMP NAME', 'DAILY RATE (\u20b9)'] + [f"{w['label']} ({w['range']})" for w in data['weeks']] + ['TOTAL (\u20b9)']
+    body = [[r['emp_id'], r['name'], r['rate']] + r['weeks'] + [r['total']] for r in data['rows']]
+    foot = ['', 'Paint Team Weekly Total', ''] + data['week_totals'] + [data['total']]
+
+    if fmt == 'pdf':
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.units import cm
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.styles import getSampleStyleSheet
+        buf = BytesIO()
+        doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=1*cm, rightMargin=1*cm, topMargin=1*cm, bottomMargin=1*cm)
+        st = getSampleStyleSheet()
+        def fmtn(v):
+            return f"{v:,.2f}" if isinstance(v, (int, float)) else str(v)
+        hdr_cells = [Paragraph(h.replace('(', '<br/>(', 1) if 'Week' in h else h, st['BodyText']) for h in head]
+        rows_ = [hdr_cells] + [[r[0], r[1]] + [fmtn(v) for v in r[2:]] for r in body] \
+                + [[foot[0], foot[1]] + [fmtn(v) if v != '' else '' for v in foot[2:]]]
+        t = Table(rows_, repeatRows=1)
+        n = len(rows_)
+        t.setStyle(TableStyle([
+            ('FONTSIZE', (0, 0), (-1, -1), 8),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F1F5F9')),
+            ('BACKGROUND', (0, n-1), (-1, n-1), colors.HexColor('#F1F5F9')),
+            ('FONTNAME', (0, n-1), (-1, n-1), 'Helvetica-Bold'),
+            ('GRID', (0, 0), (-1, -1), 0.3, colors.HexColor('#CBD5E1')),
+            ('ALIGN', (2, 1), (-1, -1), 'RIGHT'),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ]))
+        doc.build([Paragraph('<b>PAINT TEAM - WEEKLY SALARY</b>', st['Title']),
+                   Paragraph(f'Period: {period} (Mon\u2192Sun weeks)', st['Normal']), Spacer(1, 8), t])
+        resp = HttpResponse(buf.getvalue(), content_type='application/pdf')
+        resp['Content-Disposition'] = f'attachment; filename="{fname}.pdf"'
+        return resp
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    wb = Workbook(); ws = wb.active; ws.title = 'Paint Team Weekly'
+    ws.cell(row=1, column=1, value='PAINT TEAM - WEEKLY SALARY').font = Font(bold=True, size=13)
+    ws.cell(row=2, column=1, value=f'Period: {period} (Mon\u2192Sun weeks)')
+    fill = PatternFill('solid', fgColor='F1F5F9')
+    for ci, h in enumerate(head, start=1):
+        c = ws.cell(row=4, column=ci, value=h); c.font = Font(bold=True); c.fill = fill
+        c.alignment = Alignment(wrap_text=True, horizontal='center')
+    for ri, row in enumerate(body, start=5):
+        for ci, v in enumerate(row, start=1):
+            c = ws.cell(row=ri, column=ci, value=v)
+            if ci >= 3:
+                c.number_format = '#,##0.00'
+    fr = 5 + len(body)
+    for ci, v in enumerate(foot, start=1):
+        c = ws.cell(row=fr, column=ci, value=v); c.font = Font(bold=True); c.fill = fill
+        if ci >= 3:
+            c.number_format = '#,##0.00'
+    ws.column_dimensions['A'].width = 12; ws.column_dimensions['B'].width = 28
+    for ci in range(3, len(head) + 1):
+        ws.column_dimensions[ws.cell(row=4, column=ci).column_letter].width = 22
+    buf = BytesIO(); wb.save(buf)
+    resp = HttpResponse(buf.getvalue(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    resp['Content-Disposition'] = f'attachment; filename="{fname}.xlsx"'
+    return resp
+
+
 @login_required
 def salary_dashboard(request):
     """
@@ -1128,7 +1330,17 @@ def salary_dashboard(request):
         total_net_contract = tile_contract
         total_net = tile_employees + tile_vehicles + tile_contract
 
+        # Paint Team weekly salary — DISPLAY ONLY. Deliberately not part of any
+        # total above (tile_*, total_net, stats.*).
+        try:
+            _pt_cs, _pt_ce = paint_team_cycle(month_name, year)
+            paint_team_payload = compute_paint_team_weekly(admin_id, _pt_cs, _pt_ce, f_location, f_site, f_search)
+        except Exception as exc:
+            print(f'[salary_dashboard] paint team weekly failed: {exc}')
+            paint_team_payload = None
+
         return JsonResponse({
+            'paint_team': paint_team_payload,
             'salaries': emp_list,
             'stats': {
                 'total_employees': queryset.count(),
