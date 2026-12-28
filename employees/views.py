@@ -408,6 +408,11 @@ def employee_edit_ajax(request, pk):
     employee.branch              = request.POST.get('branch', employee.branch).strip()
     employee.location            = request.POST.get('location', employee.location).strip()
     employee.site                = request.POST.get('site', employee.site).strip()
+    # Employee Type (Regular/Contract). Only changed when posted; the
+    # existing employee_id is deliberately NOT renumbered on a flip.
+    posted_type = (request.POST.get('employment_type') or '').strip().upper()
+    if posted_type in ('REGULAR', 'CONTRACT') and not employee.is_vehicle:
+        employee.employment_type = posted_type
     posted_pw = request.POST.get('mobile_app_password', employee.mobile_app_password).strip()
     if posted_pw and posted_pw != employee.mobile_app_password:
         employee.mobile_app_password = posted_pw

@@ -38,7 +38,10 @@ Included by list.html.
                     <label class="modal-label">Site</label>
                     <p id="edm-site" class="text-slate-700"></p>
                 </div>
-                <div></div>
+                <div id="edm-type-wrap">
+                    <label class="modal-label">Employee Type</label>
+                    <p id="edm-type" class="text-slate-700"></p>
+                </div>
             </div>
             <div class="modal-grid">
                 <div>
@@ -132,7 +135,13 @@ Included by list.html.
                         <label class="modal-label">Mobile App Password</label>
                         <input type="text" name="mobile_app_password" id="edit-emp-password" class="modal-input" style="font-family:monospace;" placeholder="e.g. SPIM@4821">
                     </div>
-                    <div></div>
+                    <div id="edit-emp-type-wrap">
+                        <label class="modal-label">Employee Type</label>
+                        <select name="employment_type" id="edit-emp-type" class="modal-input">
+                            <option value="REGULAR">Regular Employee</option>
+                            <option value="CONTRACT">Contract Employee</option>
+                        </select>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer">
@@ -397,8 +406,8 @@ function closeModal(id) {
    Note: trailing `level` arg is optional so old callers that omit it
    continue to work without breakage. */
 var _edmData = {};
-function openEmpDetailsModal(id, name, empId, role, location, site, salary, password, level) {
-    _edmData = { id: id, name: name, empId: empId, role: role, level: level || '', location: location, site: site, salary: salary, password: password };
+function openEmpDetailsModal(id, name, empId, role, location, site, salary, password, level, empType) {
+    _edmData = { id: id, name: name, empId: empId, role: role, level: level || '', location: location, site: site, salary: salary, password: password, empType: empType || '' };
     document.getElementById('edm-name').innerText     = name     || '—';
     document.getElementById('edm-emp-id').innerText   = empId    || '—';
     document.getElementById('edm-role').innerText     = role     || '—';
@@ -408,6 +417,11 @@ function openEmpDetailsModal(id, name, empId, role, location, site, salary, pass
     document.getElementById('edm-site').innerText     = site     || '—';
     document.getElementById('edm-salary').innerText   = salary ? '₹' + parseFloat(salary).toLocaleString('en-IN') : '—';
     document.getElementById('edm-password').innerText = password || 'Not set';
+    var edmType = document.getElementById('edm-type');
+    if (edmType) {
+        edmType.innerText = empType === 'CONTRACT' ? 'Contract Employee' : (empType === 'REGULAR' ? 'Regular Employee' : '—');
+        document.getElementById('edm-type-wrap').style.visibility = empType ? 'visible' : 'hidden';
+    }
     openModal('emp-details-modal');
 }
 
@@ -462,6 +476,13 @@ function openEditEmpModal() {
     if (siteEl) siteEl.value = d.site || '';
 
     document.getElementById('edit-emp-password').value  = d.password || '';
+    var typeEl = document.getElementById('edit-emp-type');
+    if (typeEl) {
+        typeEl.value = d.empType === 'CONTRACT' ? 'CONTRACT' : 'REGULAR';
+        // Vehicles carry no employee type: hide the field and don't submit it.
+        typeEl.disabled = !d.empType;
+        document.getElementById('edit-emp-type-wrap').style.visibility = d.empType ? 'visible' : 'hidden';
+    }
     closeModal('emp-details-modal');
     openModal('editEmpModal');
 }

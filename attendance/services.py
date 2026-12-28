@@ -60,6 +60,13 @@ def apply_worklog_sideeffect(record, prev_machine_id, user):
     new_machine_id = record.machine_id
     is_working = record.status in _WORKING_STATUSES
 
+    # Contract employees are never shown in Projects: skip the WorkLog M2M
+    # and strip them from any WorkLog they were on (e.g. flipped from Regular).
+    if getattr(record.employee, 'employment_type', None) == 'CONTRACT':
+        for mid in {prev_machine_id, new_machine_id}:
+            _remove_from_worklog(admin_id, record.date, mid, record.employee)
+        return
+
     # 1. Detach from old WorkLog if the machine changed OR the status
     #    is no longer a working one. When the machine is unchanged and
     #    the status is still working, the same M2M row survives via the

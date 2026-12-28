@@ -37,7 +37,8 @@ def _attendance_qualified_emps(emps, on_date):
     Returns a list in the original order.
     """
     from attendance.models import AttendanceRecord  # deferred: circular safety
-    emp_list = list(emps)
+    # Contract employees never appear anywhere in Projects.
+    emp_list = [e for e in emps if e.employment_type != 'CONTRACT']
     if not emp_list:
         return emp_list
     att_map = dict(
@@ -203,7 +204,7 @@ def work_log_dashboard(request):
     # Flat lists — still needed for the Work Summary tab, exports, and
     # legacy autocomplete of statuses.
     machines     = list(MachineLocation.objects.filter(admin_id=admin_id).values('id', 'name', 'site__name'))
-    employees    = list(Employee.objects.filter(admin_id=admin_id, status='active').values('id', 'employee_id', 'name', 'employment_type'))
+    employees    = list(Employee.objects.filter(admin_id=admin_id, status='active').exclude(employment_type='CONTRACT').values('id', 'employee_id', 'name', 'employment_type'))
     statuses     = list(WorkStatus.objects.filter(admin_id=admin_id).values('id', 'name'))
 
     # 3-level tree for the Daily Work Log tab: Client → Site → Machines.
@@ -362,7 +363,7 @@ def _work_log_json(request, admin_id):
 
     # Attendance status of every linked employee, in one query (same rule as
     # _attendance_qualified_emps: working status, or no record at all).
-    linked_ids = {e.pk for log in logs for e in log.employees.all()}
+    linked_ids = {e.pk for log in logs for e in log.employees.all() if e.employment_type != 'CONTRACT'}
     status_map = {}
     if linked_ids:
         status_map = {
@@ -379,6 +380,7 @@ def _work_log_json(request, admin_id):
         att_rows = list(
             AttendanceRecord.objects
             .filter(admin_id=admin_id, date=on_date)
+            .exclude(employee__employment_type='CONTRACT')
             .order_by('employee__name')
             .values('employee_id', 'employee__name', 'status',
                     'machine_id', 'site_ref_id', 'working_site')
@@ -397,7 +399,8 @@ def _work_log_json(request, admin_id):
     for loc_key, log in logs_by_loc.items():
         qualified_emps = [
             e for e in log.employees.all()
-            if status_map.get((e.pk, log.date)) in (None, *_WORKING_STATUSES)
+            if e.employment_type != 'CONTRACT'
+            and status_map.get((e.pk, log.date)) in (None, *_WORKING_STATUSES)
         ]
         emp_pairs = [(e.pk, e.name) for e in qualified_emps]
         seen      = {pk for pk, _ in emp_pairs}
@@ -475,6 +478,7 @@ def _work_log_json(request, admin_id):
     employees = list(
         Employee.objects
         .filter(admin_id=admin_id)
+        .exclude(employment_type='CONTRACT')
         .filter(Q(status='active') | Q(pk__in=shown_emp_ids))
         .values('id', 'employee_id', 'name', 'employment_type')
     )
@@ -818,7 +822,7 @@ def work_log_upsert(request):
         )
 
         if employee_ids:
-            emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id)
+            emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id).exclude(employment_type='CONTRACT')
             log.employees.set(emps)
         else:
             log.employees.clear()
@@ -894,7 +898,7 @@ def _upsert_one_worklog(row_data, admin_id, user):
     )
 
     if employee_ids:
-        emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id)
+        emps = Employee.objects.filter(pk__in=employee_ids, admin_id=admin_id).exclude(employment_type='CONTRACT')
         log.employees.set(emps)
     else:
         log.employees.clear()
