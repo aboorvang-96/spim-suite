@@ -4095,6 +4095,17 @@ function onRegisterCycleChange() {
     generateSummary();
 }
 
+/* Employee Name filter (Summary tab, #sumEmpName). Same comparison as the
+   on-screen Summary (_renderSummary): case-insensitive "contains" on the
+   employee name. The register/summary downloads honour it too. */
+function _regEmpNameFilter() {
+    const el = document.getElementById('sumEmpName');
+    return el ? el.value.trim() : '';
+}
+function _regEmpNameMatches(e, q) {
+    return !q || String((e && e.name) || '').toLowerCase().includes(q.toLowerCase());
+}
+
 function _buildRegisterMatrix(cycle, opts) {
     // opts.siteId / opts.machineId (both optional). When either is set,
     // the matrix is NARROWED per spec: only employees with at least one
@@ -4123,7 +4134,9 @@ function _buildRegisterMatrix(cycle, opts) {
     // Employee table via is_vehicle=True — the two downloads MUST never
     // mix them. Employees with the flag missing are treated as non-
     // vehicles (safe default for legacy cached rows).
+    const nameQ = _regEmpNameFilter();
     const employees = loadEmployees().filter(function(e) {
+        if (!_regEmpNameMatches(e, nameQ)) return false;   // Employee Name filter
         const isVeh = !!e.isVehicle;
         if (scope === 'vehicles') return isVeh;
         if (scope === 'contracts') return !isVeh && !!e.isContract;
@@ -4398,25 +4411,25 @@ const _REGISTER_SCOPE = {
         title:      'MONTHLY ATTENDANCE REGISTER',
         idHeader:   'EMP ID / EMP NAME',
         filePrefix: 'attendance_register_',
-        emptyMsg:   'No employees match the selected Site/Machine in this cycle. Nothing to download.',
+        emptyMsg:   'No employees match the selected Employee Name/Site/Machine in this cycle. Nothing to download.',
     },
     vehicles: {
         title:      'MONTHLY VEHICLE ATTENDANCE REGISTER',
         idHeader:   'VEHICLE ID / VEHICLE NO',
         filePrefix: 'vehicle_attendance_register_',
-        emptyMsg:   'No vehicles match the selected Site/Machine in this cycle. Nothing to download.',
+        emptyMsg:   'No vehicles match the selected Employee Name/Site/Machine in this cycle. Nothing to download.',
     },
     contracts: {
         title:      'MONTHLY CONTRACT EMPLOYEE ATTENDANCE REGISTER',
         idHeader:   'EMP ID / EMP NAME',
         filePrefix: 'contract_attendance_register_',
-        emptyMsg:   'No contract employees match the selected Site/Machine in this cycle. Nothing to download.',
+        emptyMsg:   'No contract employees match the selected Employee Name/Site/Machine in this cycle. Nothing to download.',
     },
     paintteam: {
         title:      'MONTHLY PAINT TEAM ATTENDANCE REGISTER',
         idHeader:   'EMP ID / EMP NAME',
         filePrefix: 'paint_team_attendance_register_',
-        emptyMsg:   'No Paint Team employees match the selected Site/Machine in this cycle. Nothing to download.',
+        emptyMsg:   'No Paint Team employees match the selected Employee Name/Site/Machine in this cycle. Nothing to download.',
     },
 };
 
@@ -4461,6 +4474,7 @@ function _runRegisterExport(scope, format) {
         const machF        = _getSumMachineFilter();
         const siteLabel    = _selectedSiteLabel();
         const machineLabel = _selectedMachineLabel();
+        const employeeLabel = _regEmpNameFilter();
         _setRegisterDownloadBusy(true);
         _ensureEmployeesLoaded(function() {
         ensureServerDataFetched(cycle.start, cycle.end, function() {
@@ -4489,7 +4503,7 @@ function _runRegisterExport(scope, format) {
                     // figures come from the report's own weekly computation.
                     salaryData: (scope === 'paintteam') ? { paintTeam: true } : salaryData,
                     totalLabel: (scope === 'paintteam') ? 'Paint Team Total Salary' : 'Total Salary',
-                    siteLabel: siteLabel, machineLabel: machineLabel,
+                    siteLabel: siteLabel, machineLabel: machineLabel, employeeLabel: employeeLabel,
                 };
                 if (format === 'xlsx') _renderContractExcel(cCfg);
                 else                   _renderContractPDF(cCfg);
@@ -4517,6 +4531,7 @@ function _runRegisterExport(scope, format) {
                 salaryData:   salaryData,
                 siteLabel:    siteLabel,
                 machineLabel: machineLabel,
+                employeeLabel: employeeLabel,
             };
             if (format === 'xlsx') _renderRegisterExcel(cfgForRender);
             else                   _renderRegisterPDF(cfgForRender);
@@ -4553,12 +4568,13 @@ function _renderRegisterExcel(cfg) {
     const titleRow = [cfg.title, ...padBlanks(lastColIdx)];
     const cycleRow = ['Attendance Cycle: ' + cfg.cycle.label, ...padBlanks(lastColIdx)];
     const headerRows = [titleRow, cycleRow];
-    if (matrix.filtered) {
+    if (matrix.filtered || cfg.employeeLabel) {
         const parts = [];
+        if (cfg.employeeLabel) parts.push('Employee: ' + cfg.employeeLabel);
         if (cfg.siteLabel)    parts.push('Site: '    + cfg.siteLabel);
         if (cfg.machineLabel) parts.push('Machine: ' + cfg.machineLabel);
         headerRows.push([parts.join('  |  '), ...padBlanks(lastColIdx)]);
-        if (includeSalary) {
+        if (matrix.filtered && includeSalary) {
             headerRows.push(['Salary is for the full period, all sites', ...padBlanks(lastColIdx)]);
         }
     }
@@ -4713,14 +4729,15 @@ function _renderRegisterPDF(cfg) {
     doc.setFontSize(9);
     doc.text('Attendance Cycle: ' + cfg.cycle.label, PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
     let tableStartY = TOP_MARGIN + 9;
-    if (matrix.filtered) {
+    if (matrix.filtered || cfg.employeeLabel) {
         const filterParts = [];
+        if (cfg.employeeLabel) filterParts.push('Employee: ' + cfg.employeeLabel);
         if (cfg.siteLabel)    filterParts.push('Site: '    + cfg.siteLabel);
         if (cfg.machineLabel) filterParts.push('Machine: ' + cfg.machineLabel);
         doc.setFontSize(8);
         doc.text(filterParts.join('    '), PAGE_W / 2, TOP_MARGIN + 10, { align: 'center' });
         tableStartY = TOP_MARGIN + 14;
-        if (includeSalary) {
+        if (matrix.filtered && includeSalary) {
             doc.setFontSize(7);
             doc.setTextColor(90, 90, 90);
             doc.text('Salary is for the full period, all sites', PAGE_W / 2, TOP_MARGIN + 14, { align: 'center' });
@@ -4810,7 +4827,8 @@ function _buildContractSiteReport(cycle, opts, salWin, salaryData) {
     const toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
 
     const isPaintGroup = (opts && opts.group) === 'paintteam';
-    const emps   = loadEmployees().filter(e => !e.isVehicle && (isPaintGroup ? e.isPaintTeam : e.isContract));
+    const nameQ  = _regEmpNameFilter();
+    const emps   = loadEmployees().filter(e => !e.isVehicle && (isPaintGroup ? e.isPaintTeam : e.isContract) && _regEmpNameMatches(e, nameQ));
     const empKey = e => (e.id && String(e.id)) || String(e.pk || '');
     const recKey = r => (r.empId && String(r.empId)) || String(r.empPk || '');
     const empByKey = {};
@@ -5029,8 +5047,9 @@ function _renderContractPDF(cfg) {
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
     doc.text('Attendance Cycle: ' + cfg.cycle.label, PAGE_W / 2, TOP + 5, { align: 'center' });
     let startY = TOP + 9;
-    if (rep.filtered) {
+    if (rep.filtered || cfg.employeeLabel) {
         const parts = [];
+        if (cfg.employeeLabel) parts.push('Employee: ' + cfg.employeeLabel);
         if (cfg.siteLabel)    parts.push('Site: '    + cfg.siteLabel);
         if (cfg.machineLabel) parts.push('Machine: ' + cfg.machineLabel);
         doc.setFontSize(8);
@@ -5101,8 +5120,9 @@ function _renderContractExcel(cfg) {
         };
         fullRow(cfg.title, { font: { bold: true, sz: 13 }, alignment: { horizontal: 'center' } });
         fullRow('Attendance Cycle: ' + cfg.cycle.label, { alignment: { horizontal: 'center' } });
-        if (rep.filtered) {
+        if (rep.filtered || cfg.employeeLabel) {
             const parts = [];
+            if (cfg.employeeLabel) parts.push('Employee: ' + cfg.employeeLabel);
             if (cfg.siteLabel)    parts.push('Site: '    + cfg.siteLabel);
             if (cfg.machineLabel) parts.push('Machine: ' + cfg.machineLabel);
             fullRow(parts.join('  |  '), { alignment: { horizontal: 'center' } });
