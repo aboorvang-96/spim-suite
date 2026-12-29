@@ -26,6 +26,19 @@ Included by list.html.
 #emp-details-modal .modal.has-photo .modal-label,
 #emp-details-modal .modal.has-photo p,
 #emp-details-modal .modal.has-photo a { color: #fff !important; }
+/* Edit Employee modal sizing. employees.css gives every .modal-body its own
+   max-height:75vh and the shell clips with overflow:hidden, so the three
+   stacked bodies of this form made the card taller than the viewport and cut
+   off its header/footer. Scoped to #editEmpModal only (Add wizard, Bank, PF and
+   the other modals are untouched): the card is bounded to the viewport, the
+   form is a flex column, header + footer stay fixed, and ONE wrapper scrolls. */
+#editEmpModal .modal { max-height: 90vh; }
+#editEmpModal .modal > form { display: flex; flex-direction: column; min-height: 0; max-height: 90vh; }
+#editEmpModal .modal-header,
+#editEmpModal .modal-footer { flex-shrink: 0; }
+#editEmpModal .edit-emp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+#editEmpModal .edit-emp-scroll > .modal-body { max-height: none; overflow: visible; }
+#editEmpModal #edit-emp-docs > div { min-width: 0; }
 #edit-emp-photo-preview { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid #e2e8f0; }
 </style>
 
@@ -123,6 +136,7 @@ Included by list.html.
                     <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
                 </button>
             </div>
+            <div class="edit-emp-scroll">
             <div class="modal-body">
                 <div class="modal-grid">
                     <div>
@@ -260,8 +274,9 @@ Included by list.html.
                 </div>
                 <div class="sec-title" style="margin-top:14px;">📎 DOCUMENT UPLOADS</div>
                 <p style="font-size:.75rem;color:#94a3b8;margin:0 0 6px;">Optional. Select multiple files per box. Tick "Remove" to delete an existing file when you save.</p>
-                <div id="edit-emp-docs"></div>
+                <div id="edit-emp-docs" class="modal-grid"></div>
             </div>
+            </div>{# /.edit-emp-scroll #}
             <div class="modal-footer">
                 <button type="button" class="btn border-slate-200 text-slate-800 rounded-10 px-6 py-2 font-semibold" onclick="closeModal('editEmpModal')">Cancel</button>
                 <button type="submit" class="btn-save-green" id="edit-emp-save-btn">
@@ -643,7 +658,7 @@ function _buildEditDocBlocks() {
     host.dataset.built = '1';
     ADDL_DOC_TYPES.forEach(function(t) {
         var block = document.createElement('div');
-        block.style.marginBottom = '12px';
+        block.style.marginBottom = '0';  /* spacing comes from the .modal-grid gap */
         var lab = document.createElement('label'); lab.className = 'modal-label'; lab.textContent = t[1];
         var ul = document.createElement('ul');
         ul.id = 'edit-docs-' + t[0]; ul.style.cssText = 'list-style:none;margin:0 0 4px;padding:0;';
