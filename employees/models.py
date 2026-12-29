@@ -1,5 +1,6 @@
 from django.db import models
 from django.conf import settings
+from django.core.validators import FileExtensionValidator, RegexValidator
 from accounts.date_utils import validate_not_future
 
 
@@ -23,6 +24,21 @@ class JobRole(models.Model):
         return self.name
 
 
+def employee_doc_upload_to(instance, filename):
+    """Storage path for Employee ID/KYC documents: employees/docs/<employee_id>/<file>.
+
+    Uses the (admin-unique) employee_id string because the pk does not exist
+    yet when a brand-new employee's files are first written. The bucket has
+    AWS_S3_FILE_OVERWRITE=False so same-named files never overwrite each other.
+    """
+    folder = (instance.employee_id or '').strip().replace('/', '_') or 'unassigned'
+    return f'employees/docs/{folder}/{filename}'
+
+
+_aadhar_validator = RegexValidator(r'^\d{12}$', 'Aadhar number must be exactly 12 digits.')
+_doc_ext_validator = FileExtensionValidator(['pdf', 'jpg', 'jpeg', 'png'])
+
+
 class Employee(models.Model):
     STATUS = (
         ('active', 'Active'),
@@ -43,6 +59,21 @@ class Employee(models.Model):
     # Profile photo (stored via DEFAULT_FILE_STORAGE — a Railway Bucket in
     # production). The phone number is the existing `mobile` column.
     photo               = models.ImageField(upload_to='employees/photos/', blank=True, null=True)
+    # "Additional Information" (wizard step 4). Everything is optional.
+    address             = models.TextField(blank=True, null=True)
+    parents_name        = models.CharField(max_length=150, blank=True, null=True)
+    spouse_name         = models.CharField(max_length=150, blank=True, null=True)
+    nominee_name        = models.CharField(max_length=150, blank=True, null=True)
+    nominee_relation    = models.CharField(max_length=50, blank=True, null=True)
+    aadhar_number       = models.CharField(max_length=12, blank=True, null=True, validators=[_aadhar_validator])
+    pan_number          = models.CharField(max_length=10, blank=True, null=True)
+    passport_number     = models.CharField(max_length=20, blank=True, null=True)
+    # Document uploads (same default storage as `photo` -> Railway Bucket).
+    aadhar_front        = models.FileField(upload_to=employee_doc_upload_to, blank=True, null=True, validators=[_doc_ext_validator])
+    aadhar_back         = models.FileField(upload_to=employee_doc_upload_to, blank=True, null=True, validators=[_doc_ext_validator])
+    pan_card_doc        = models.FileField(upload_to=employee_doc_upload_to, blank=True, null=True, validators=[_doc_ext_validator])
+    passport_doc        = models.FileField(upload_to=employee_doc_upload_to, blank=True, null=True, validators=[_doc_ext_validator])
+    certificates        = models.FileField(upload_to=employee_doc_upload_to, blank=True, null=True, validators=[_doc_ext_validator])
     # SPIM Lite mobile-app authentication fields
     # mobile_app_password is kept for backward compatibility (admin UI display of
     # the initial generated password). mobile_password_hash is the source of
