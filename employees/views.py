@@ -321,7 +321,8 @@ def employee_additional_info(request, pk):
     employee = get_object_or_404(Employee, pk=pk, admin_id=admin_id)
     labels = dict(EmployeeDocument.DOC_TYPES)
     docs = []
-    for d in EmployeeDocument.objects.filter(employee=employee, employee__admin_id=admin_id):
+    from django.urls import reverse
+    for d in EmployeeDocument.objects.filter(employee=employee, employee__admin_id=admin_id).order_by('uploaded_at', 'id'):
         try:
             url = d.file.url
         except Exception:
@@ -329,8 +330,11 @@ def employee_additional_info(request, pk):
         docs.append({
             'id': d.pk, 'doc_type': d.doc_type, 'label': labels.get(d.doc_type, d.doc_type),
             'filename': d.filename, 'url': url,
+            # Additive keys for the per-document Download button.
+            'doc_type_label': labels.get(d.doc_type, d.doc_type),
+            'download_url': reverse('employees:employee_document_download', args=[d.pk]),
+            'uploaded_at': d.uploaded_at.isoformat() if d.uploaded_at else '',
         })
-    from django.urls import reverse
     has_photo = bool(employee.photo)
     return JsonResponse({
         'success': True,
@@ -340,6 +344,31 @@ def employee_additional_info(request, pk):
         'photo_download_url': reverse('employees:employee_photo_download', args=[employee.pk]) if has_photo else '',
         'zip_url': reverse('employees:employee_documents_zip', args=[employee.pk]) if (has_photo or docs) else '',
     })
+
+
+@login_required
+def employee_document_download(request, doc_id):
+    """Download ONE EmployeeDocument as an attachment with its original filename.
+
+    Streamed through Django (like the photo/ZIP endpoints) rather than redirected
+    to the signed S3 URL, because a cross-origin signed URL opens PDFs/images
+    inline instead of downloading them. Tenant-scoped via the owning employee.
+    """
+    import mimetypes
+    from django.http import FileResponse, HttpResponse
+    doc = get_object_or_404(
+        EmployeeDocument, pk=doc_id, employee__admin_id=get_admin_id(request.user)
+    )
+    name = doc.filename or f'{doc.doc_type}_{doc.pk}'
+    try:
+        fh = doc.file.open('rb')
+    except Exception:
+        return HttpResponse('The document file could not be read from storage.',
+                            status=404, content_type='text/plain')
+    return FileResponse(
+        fh, as_attachment=True, filename=name,
+        content_type=mimetypes.guess_type(name)[0] or 'application/octet-stream',
+    )
 
 
 # Folder name inside the ZIP for each EmployeeDocument.doc_type.

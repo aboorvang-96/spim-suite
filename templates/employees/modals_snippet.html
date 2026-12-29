@@ -103,6 +103,11 @@ Included by list.html.
                     </div>
                 </div>
             </div>
+            {# Documents: one row per uploaded file with its own Download button (filled from /employees/<id>/additional/) #}
+            <div id="edm-documents" style="display:none;margin-top:14px;">
+                <div class="sec-title">📎 DOCUMENTS</div>
+                <div id="edm-documents-list"></div>
+            </div>
             {# Download buttons (shown only when there is something to download; links come from /employees/<id>/additional/) #}
             <div id="edm-downloads" style="display:none;gap:8px;flex-wrap:wrap;margin-top:14px;">
                 <a id="edm-dl-photo" href="#" style="display:none;align-items:center;gap:6px;background:#475569;color:#fff;border-radius:10px;padding:8px 14px;font-size:.8rem;font-weight:600;text-decoration:none;">⬇ Download Photo</a>
@@ -625,6 +630,59 @@ function _fetchAdditional(id) {
         .then(function(d) { if (!d || !d.success) throw new Error('bad'); return d; });
 }
 
+/* Details card "Documents": grouped Aadhar, Passport, PAN Card, Certificates
+   (ADDL_DOC_CATS order); rows ordered by upload time; each has its own
+   Download button hitting the tenant-scoped /employees/documents/<id>/download/. */
+function _renderDetailsDocuments(docs, sec, list) {
+    if (!sec || !list) return;
+    list.textContent = '';
+    sec.style.display = '';
+    if (!docs.length) {
+        var none = document.createElement('p');
+        none.textContent = 'No documents uploaded';
+        none.style.cssText = 'color:#94a3b8;font-size:.85rem;margin-top:6px;';
+        list.appendChild(none);
+        return;
+    }
+    var byType = {};
+    docs.forEach(function(doc) { (byType[doc.doc_type] = byType[doc.doc_type] || []).push(doc); });
+    ADDL_DOC_CATS.forEach(function(cat) {
+        var items = [];
+        cat[2].forEach(function(dt) { (byType[dt] || []).forEach(function(doc) { items.push(doc); }); });
+        items.sort(function(a, b) { return String(a.uploaded_at).localeCompare(String(b.uploaded_at)) || (a.id - b.id); });
+        if (!items.length) return;
+        var grp = document.createElement('div'); grp.style.marginTop = '8px';
+        var h = document.createElement('p');
+        h.style.cssText = 'font-weight:600;font-size:.8rem;color:#475569;';
+        h.textContent = cat[1];
+        grp.appendChild(h);
+        items.forEach(function(doc) {
+            var row = document.createElement('div');
+            row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:.85rem;padding:4px 0;border-bottom:1px solid #f1f5f9;';
+            var icon = document.createElement('span'); icon.textContent = _isPdfType(doc.doc_type) || /\.pdf$/i.test(doc.filename) ? '\uD83D\uDCC4' : '\uD83D\uDDBC\uFE0F';
+            var name = document.createElement('span');
+            name.textContent = doc.filename || ('Document ' + doc.id);
+            name.title = doc.filename || '';
+            name.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;';
+            row.appendChild(icon); row.appendChild(name);
+            if (cat[2].length > 1) {
+                var tag = document.createElement('span');
+                tag.textContent = doc.doc_type_label || doc.label || '';
+                tag.style.cssText = 'font-size:.7rem;color:#94a3b8;white-space:nowrap;';
+                row.appendChild(tag);
+            }
+            var href = _safeUrl(doc.download_url);
+            var a = document.createElement('a');
+            if (href) { a.href = href; a.target = '_blank'; a.rel = 'noopener'; }
+            a.textContent = 'Download';
+            a.style.cssText = 'background:#2563eb;color:#fff;border-radius:8px;padding:4px 10px;font-size:.75rem;font-weight:600;text-decoration:none;white-space:nowrap;';
+            row.appendChild(a);
+            grp.appendChild(row);
+        });
+        list.appendChild(grp);
+    });
+}
+
 function loadAdditionalForDetails(id) {
     var wrap = document.getElementById('edm-additional');
     if (!wrap) return;
@@ -637,10 +695,16 @@ function loadAdditionalForDetails(id) {
     var dlPhoto = document.getElementById('edm-dl-photo');
     var dlZip = document.getElementById('edm-dl-zip');
     if (dlWrap) dlWrap.style.display = 'none';
+    var docsSec = document.getElementById('edm-documents');
+    var docsList = document.getElementById('edm-documents-list');
+    if (docsSec && docsList) { docsSec.style.display = 'none'; docsList.textContent = ''; }
     _fetchAdditional(id).then(function(d) {
         if (String(_edmData.id) !== String(id)) return;  // user moved on
+        _renderDetailsDocuments(d.documents || [], docsSec, docsList);
         if (dlWrap && dlPhoto && dlZip) {
-            var pu = _safeUrl(d.photo_download_url), zu = _safeUrl(d.zip_url);
+            var pu = _safeUrl(d.photo_download_url);
+            // ZIP only when there is at least one document.
+            var zu = (d.documents && d.documents.length) ? _safeUrl(d.zip_url) : '';
             if (pu) dlPhoto.setAttribute('href', pu);
             if (zu) dlZip.setAttribute('href', zu);
             dlPhoto.style.display = pu ? 'inline-flex' : 'none';
@@ -659,25 +723,7 @@ function loadAdditionalForDetails(id) {
             val.style.whiteSpace = 'pre-wrap';
             row.appendChild(lab); row.appendChild(val); fieldsEl.appendChild(row);
         });
-        var byType = {};
-        (d.documents || []).forEach(function(doc) { (byType[doc.doc_type] = byType[doc.doc_type] || []).push(doc); });
-        ADDL_DOC_CATS.forEach(function(cat) {
-            var list = [];
-            cat[2].forEach(function(dt) { (byType[dt] || []).forEach(function(doc) { list.push(doc); }); });
-            if (!list.length) return;
-            any = true; docsWrap.style.display = '';
-            var grp = document.createElement('div'); grp.style.marginTop = '6px';
-            var h = document.createElement('p'); h.style.fontWeight = '600'; h.textContent = cat[1];
-            grp.appendChild(h);
-            list.forEach(function(doc) {
-                var line = document.createElement('p'); line.style.fontSize = '.85rem';
-                var hint = cat[2].length > 1 ? ' (' + doc.label + ')' : '';
-                line.appendChild(document.createTextNode(doc.filename + hint + ' \u2014'));
-                line.appendChild(_downloadLink(doc));
-                grp.appendChild(line);
-            });
-            docsEl.appendChild(grp);
-        });
+        // Documents now render in their own section above (_renderDetailsDocuments).
         wrap.style.display = any ? '' : 'none';
     }).catch(function() { /* card stays unchanged if the extra data can't load */ });
 }

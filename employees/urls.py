@@ -14,6 +14,7 @@ urlpatterns = [
     path('<int:pk>/edit/ajax/', views.employee_edit_ajax, name='edit_ajax'),
     path('<int:pk>/additional/', views.employee_additional_info, name='additional_info'),
     path('<int:pk>/photo/download/', views.employee_photo_download, name='employee_photo_download'),
+    path('documents/<int:doc_id>/download/', views.employee_document_download, name='employee_document_download'),
     path('<int:pk>/documents.zip', views.employee_documents_zip, name='employee_documents_zip'),
     path('<int:pk>/salary/', views.salary_management, name='salary_management'),
     path('salary/add/', views.add_salary, name='add_salary'),
