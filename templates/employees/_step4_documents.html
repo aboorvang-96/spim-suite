@@ -1,0 +1,11 @@
+{% comment %}
+Shared "Document Uploads" cards for the Add wizard (Step 4) and the Edit modal.
+Param: prefix ("add" | "edit") keeps element ids unique when both are on a page.
+Four cards, two per row on desktop (.modal-grid collapses to one column <640px).
+{% endcomment %}
+<div class="modal-grid" data-doc-cards="{{ prefix }}">
+    {% include 'employees/_doc_format_card.html' with prefix=prefix key='aadhar' title='Aadhar' %}
+    {% include 'employees/_doc_format_card.html' with prefix=prefix key='passport' title='Passport' %}
+    {% include 'employees/_doc_simple_card.html' with prefix=prefix key='pan_card' title='PAN Card' %}
+    {% include 'employees/_doc_simple_card.html' with prefix=prefix key='certificate' title='Certificates' %}
+</div>

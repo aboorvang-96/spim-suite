@@ -1,0 +1,33 @@
+{% comment %}
+Document card with an Image / PDF format toggle (Aadhar, Passport).
+Params: prefix ("add" | "edit"), key ("aadhar" | "passport"), title.
+Field names: doc_<key>_front, doc_<key>_back (images), doc_<key>_pdf (PDF).
+The hidden format's inputs are disabled so the browser never submits them
+(docFormatChange() in modals_snippet.html toggles this).
+{% endcomment %}
+<div class="form-group" data-doc-card="{{ key }}" style="min-width:0;">
+    <label class="modal-label" style="font-weight:700;">{{ title }}</label>
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+        <span style="font-size:.75rem;color:#64748b;">Format:</span>
+        <select name="{{ key }}_format" id="{{ prefix }}-{{ key }}-format" class="modal-input" style="width:auto;height:34px;padding:0 10px;" onchange="docFormatChange(this)" title="Upload {{ title }} as image or PDF">
+            <option value="image" selected>Image</option>
+            <option value="pdf">PDF</option>
+        </select>
+    </div>
+    <div data-format="image" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;">
+        <div style="min-width:0;">
+            <span style="display:block;font-size:.75rem;color:#64748b;margin-bottom:3px;">{{ title }} Front</span>
+            <input type="file" name="doc_{{ key }}_front" id="{{ prefix }}-docin-{{ key }}_front" accept=".jpg,.jpeg,.png" class="modal-input" style="height:auto;padding:8px 10px;font-size:.8rem;" title="{{ title }} Front (JPG / PNG)">
+        </div>
+        <div style="min-width:0;">
+            <span style="display:block;font-size:.75rem;color:#64748b;margin-bottom:3px;">{{ title }} Back <em style="color:#94a3b8;">(optional)</em></span>
+            <input type="file" name="doc_{{ key }}_back" id="{{ prefix }}-docin-{{ key }}_back" accept=".jpg,.jpeg,.png" class="modal-input" style="height:auto;padding:8px 10px;font-size:.8rem;" title="{{ title }} Back (JPG / PNG)">
+        </div>
+    </div>
+    <div data-format="pdf" style="display:none;">
+        <span style="display:block;font-size:.75rem;color:#64748b;margin-bottom:3px;">{{ title }} (PDF)</span>
+        <input type="file" name="doc_{{ key }}_pdf" id="{{ prefix }}-docin-{{ key }}_pdf" accept=".pdf" class="modal-input" style="height:auto;padding:8px 10px;font-size:.8rem;" title="{{ title }} (PDF)" disabled>
+    </div>
+    {# Existing uploaded files for this card (all formats); filled by the Edit modal JS #}
+    <div id="{{ prefix }}-docs-{{ key }}" data-doc-existing="{{ key }}" style="margin-top:6px;"></div>
+</div>

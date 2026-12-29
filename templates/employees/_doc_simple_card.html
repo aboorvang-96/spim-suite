@@ -1,0 +1,9 @@
+{% comment %}
+Document card with a plain multi-file picker (PAN Card, Certificates).
+Params: prefix ("add" | "edit"), key ("pan_card" | "certificate"), title.
+{% endcomment %}
+<div class="form-group" data-doc-card="{{ key }}" style="min-width:0;">
+    <label class="modal-label" style="font-weight:700;">{{ title }}</label>
+    <input type="file" name="doc_{{ key }}" id="{{ prefix }}-docin-{{ key }}" multiple accept=".pdf,.jpg,.jpeg,.png" class="modal-input" style="height:auto;padding:8px 10px;font-size:.8rem;" title="{{ title }} (PDF / JPG / PNG, multiple allowed)">
+    <div id="{{ prefix }}-docs-{{ key }}" data-doc-existing="{{ key }}" style="margin-top:6px;"></div>
+</div>

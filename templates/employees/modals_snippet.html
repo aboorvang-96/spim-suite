@@ -38,7 +38,6 @@ Included by list.html.
 #editEmpModal .modal-footer { flex-shrink: 0; }
 #editEmpModal .edit-emp-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 #editEmpModal .edit-emp-scroll > .modal-body { max-height: none; overflow: visible; }
-#editEmpModal #edit-emp-docs > div { min-width: 0; }
 #edit-emp-photo-preview { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid #e2e8f0; }
 </style>
 
@@ -273,8 +272,8 @@ Included by list.html.
                     <div></div>
                 </div>
                 <div class="sec-title" style="margin-top:14px;">📎 DOCUMENT UPLOADS</div>
-                <p style="font-size:.75rem;color:#94a3b8;margin:0 0 6px;">Optional. Select multiple files per box. Tick "Remove" to delete an existing file when you save.</p>
-                <div id="edit-emp-docs" class="modal-grid"></div>
+                <p style="font-size:.75rem;color:#94a3b8;margin:0 0 6px;">Optional. Aadhar and Passport: pick Image (front, back optional) or PDF. Tick "Remove" to delete an existing file when you save.</p>
+                {% include 'employees/_step4_documents.html' with prefix='edit' %}
             </div>
             </div>{# /.edit-emp-scroll #}
             <div class="modal-footer">
@@ -585,15 +584,27 @@ var ADDL_FIELD_LABELS = [
     ['nominee_name', 'Nominee Name'], ['nominee_relation', 'Relation with Employee'],
     ['aadhar_number', 'Aadhar Number'], ['pan_number', 'PAN Number'], ['passport_number', 'Passport Number']
 ];
-var ADDL_DOC_TYPES = [
-    ['aadhar_front', 'Aadhar Front', '.pdf,.jpg,.jpeg,.png', ''],
-    ['aadhar_back', 'Aadhar Back', '.pdf,.jpg,.jpeg,.png', ''],
-    ['pan_card', 'PAN Card', '.pdf,.jpg,.jpeg,.png', ''],
-    ['passport_front', 'Passport Front', '.jpg,.jpeg,.png', 'Images only (JPG / PNG).'],
-    ['passport_back', 'Passport Back', '.jpg,.jpeg,.png', 'Images only (JPG / PNG).'],
-    ['passport_pdf', 'Passport (PDF)', '.pdf', 'Use this instead of Front/Back if your passport is a single PDF.'],
-    ['certificate', 'Certificates', '.pdf,.jpg,.jpeg,.png', '']
+/* Document categories shown as cards: [card key, title, doc_types it covers].
+   aadhar/passport cards hold image rows (front/back) and a PDF row. */
+var ADDL_DOC_CATS = [
+    ['aadhar', 'Aadhar', ['aadhar_front', 'aadhar_back', 'aadhar_pdf']],
+    ['passport', 'Passport', ['passport_front', 'passport_back', 'passport_pdf']],
+    ['pan_card', 'PAN Card', ['pan_card']],
+    ['certificate', 'Certificates', ['certificate']]
 ];
+function _isPdfType(t) { return /_pdf$/.test(t); }
+function _applyDocFormat(card, fmt) {
+    card.querySelectorAll('[data-format]').forEach(function(b) {
+        var show = b.getAttribute('data-format') === fmt;
+        b.style.display = show ? (fmt === 'image' ? 'grid' : 'block') : 'none';
+        // Disabled inputs are not submitted, so a hidden format sends nothing.
+        b.querySelectorAll('input[type=file]').forEach(function(i) { i.disabled = !show; });
+    });
+}
+function docFormatChange(sel) {
+    var card = sel.closest('[data-doc-card]');
+    if (card) _applyDocFormat(card, sel.value);
+}
 function _safeUrl(u) { return (typeof u === 'string' && /^(https?:)?\//i.test(u)) ? u : ''; }
 function _downloadLink(doc) {
     var a = document.createElement('a');
@@ -633,16 +644,18 @@ function loadAdditionalForDetails(id) {
         });
         var byType = {};
         (d.documents || []).forEach(function(doc) { (byType[doc.doc_type] = byType[doc.doc_type] || []).push(doc); });
-        ADDL_DOC_TYPES.forEach(function(t) {
-            var list = byType[t[0]];
-            if (!list || !list.length) return;
+        ADDL_DOC_CATS.forEach(function(cat) {
+            var list = [];
+            cat[2].forEach(function(dt) { (byType[dt] || []).forEach(function(doc) { list.push(doc); }); });
+            if (!list.length) return;
             any = true; docsWrap.style.display = '';
             var grp = document.createElement('div'); grp.style.marginTop = '6px';
-            var h = document.createElement('p'); h.style.fontWeight = '600'; h.textContent = t[1];
+            var h = document.createElement('p'); h.style.fontWeight = '600'; h.textContent = cat[1];
             grp.appendChild(h);
             list.forEach(function(doc) {
                 var line = document.createElement('p'); line.style.fontSize = '.85rem';
-                line.appendChild(document.createTextNode(doc.filename + ' \u2014'));
+                var hint = cat[2].length > 1 ? ' (' + doc.label + ')' : '';
+                line.appendChild(document.createTextNode(doc.filename + hint + ' \u2014'));
                 line.appendChild(_downloadLink(doc));
                 grp.appendChild(line);
             });
@@ -652,33 +665,34 @@ function loadAdditionalForDetails(id) {
     }).catch(function() { /* card stays unchanged if the extra data can't load */ });
 }
 
-function _buildEditDocBlocks() {
-    var host = document.getElementById('edit-emp-docs');
-    if (!host || host.dataset.built) return;
-    host.dataset.built = '1';
-    ADDL_DOC_TYPES.forEach(function(t) {
-        var block = document.createElement('div');
-        block.style.marginBottom = '0';  /* spacing comes from the .modal-grid gap */
-        var lab = document.createElement('label'); lab.className = 'modal-label'; lab.textContent = t[1];
-        var ul = document.createElement('ul');
-        ul.id = 'edit-docs-' + t[0]; ul.style.cssText = 'list-style:none;margin:0 0 4px;padding:0;';
-        var inp = document.createElement('input');
-        inp.type = 'file'; inp.name = 'doc_' + t[0]; inp.multiple = true; inp.accept = t[2];
-        inp.id = 'edit-docin-' + t[0]; inp.className = 'modal-input';
-        block.appendChild(lab); block.appendChild(ul); block.appendChild(inp);
-        if (t[3]) { var n = document.createElement('p'); n.style.cssText = 'font-size:.75rem;color:#94a3b8;margin:2px 0 0;'; n.textContent = t[3]; block.appendChild(n); }
-        host.appendChild(block);
-    });
+function _editDocCards() {
+    return document.querySelectorAll('[data-doc-cards="edit"] [data-doc-card]');
+}
+
+function _docRow(doc) {
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:.85rem;padding:2px 0;';
+    var name = document.createElement('span'); name.textContent = doc.filename;
+    name.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;';
+    var rm = document.createElement('label');
+    rm.style.cssText = 'margin-left:auto;font-size:.75rem;color:#ef4444;cursor:pointer;white-space:nowrap;';
+    var cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.name = 'delete_doc_ids'; cb.value = String(doc.id);
+    cb.onchange = function() { name.style.textDecoration = cb.checked ? 'line-through' : ''; name.style.opacity = cb.checked ? '.5' : ''; };
+    rm.appendChild(cb); rm.appendChild(document.createTextNode(' Remove'));
+    row.appendChild(name); row.appendChild(_downloadLink(doc)); row.appendChild(rm);
+    return row;
 }
 
 function loadAdditionalForEdit(id) {
-    _buildEditDocBlocks();
     var loaded = document.getElementById('edit-additional-loaded');
     if (loaded) loaded.value = '0';  // stays 0 until the stored values are in the form
     ADDL_FIELD_LABELS.forEach(function(p) { var el = document.getElementById('edit-emp-' + p[0]); if (el) el.value = ''; });
-    ADDL_DOC_TYPES.forEach(function(t) {
-        var ul = document.getElementById('edit-docs-' + t[0]); if (ul) ul.textContent = '';
-        var inp = document.getElementById('edit-docin-' + t[0]); if (inp) inp.value = '';
+    _editDocCards().forEach(function(card) {
+        var list = card.querySelector('[data-doc-existing]'); if (list) list.textContent = '';
+        card.querySelectorAll('input[type=file]').forEach(function(i) { i.value = ''; });
+        var sel = card.querySelector('select');
+        if (sel) { sel.value = 'image'; _applyDocFormat(card, 'image'); }
     });
     _fetchAdditional(id).then(function(d) {
         if (String(document.getElementById('edit-emp-pk').value) !== String(id)) return;
@@ -686,20 +700,29 @@ function loadAdditionalForEdit(id) {
             var el = document.getElementById('edit-emp-' + p[0]);
             if (el) el.value = (d.fields && d.fields[p[0]]) || '';
         });
-        (d.documents || []).forEach(function(doc) {
-            var ul = document.getElementById('edit-docs-' + doc.doc_type);
-            if (!ul) return;
-            var li = document.createElement('li');
-            li.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:.85rem;padding:2px 0;';
-            var name = document.createElement('span'); name.textContent = doc.filename;
-            var rm = document.createElement('label');
-            rm.style.cssText = 'margin-left:auto;font-size:.75rem;color:#ef4444;cursor:pointer;';
-            var cb = document.createElement('input');
-            cb.type = 'checkbox'; cb.name = 'delete_doc_ids'; cb.value = String(doc.id);
-            cb.onchange = function() { name.style.textDecoration = cb.checked ? 'line-through' : ''; name.style.opacity = cb.checked ? '.5' : ''; };
-            rm.appendChild(cb); rm.appendChild(document.createTextNode(' Remove'));
-            li.appendChild(name); li.appendChild(_downloadLink(doc)); li.appendChild(rm);
-            ul.appendChild(li);
+        var docs = d.documents || [];
+        ADDL_DOC_CATS.forEach(function(cat) {
+            var host = document.getElementById('edit-docs-' + cat[0]);
+            if (!host) return;
+            var mine = docs.filter(function(x) { return cat[2].indexOf(x.doc_type) !== -1; });
+            var imgs = mine.filter(function(x) { return !_isPdfType(x.doc_type); });
+            var pdfs = mine.filter(function(x) { return _isPdfType(x.doc_type); });
+            var grouped = cat[2].length > 1 && imgs.length && pdfs.length;  // sub-headings only if both exist
+            [['Images', imgs], ['PDF', pdfs]].forEach(function(g) {
+                if (!g[1].length) return;
+                if (grouped) {
+                    var h = document.createElement('div');
+                    h.style.cssText = 'font-size:.7rem;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-top:4px;';
+                    h.textContent = g[0]; host.appendChild(h);
+                }
+                g[1].forEach(function(doc) { host.appendChild(_docRow(doc)); });
+            });
+            // Default the toggle to PDF only when the employee has a PDF and no images.
+            if (cat[2].length > 1 && pdfs.length && !imgs.length) {
+                var card = host.closest('[data-doc-card]');
+                var sel = card && card.querySelector('select');
+                if (sel) { sel.value = 'pdf'; _applyDocFormat(card, 'pdf'); }
+            }
         });
         if (loaded) loaded.value = '1';
     }).catch(function() { /* values not loaded: additional_loaded stays 0, so saving cannot blank them */ });

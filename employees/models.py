@@ -193,6 +193,7 @@ class EmployeeDocument(models.Model):
     DOC_TYPES = (
         ('aadhar_front',   'Aadhar Front'),
         ('aadhar_back',    'Aadhar Back'),
+        ('aadhar_pdf',     'Aadhar (PDF)'),
         ('pan_card',       'PAN Card'),
         ('passport_front', 'Passport Front'),
         ('passport_back',  'Passport Back'),
@@ -203,8 +204,9 @@ class EmployeeDocument(models.Model):
     # validator below is the broad pdf/jpg/png superset).
     IMAGE_EXTS = ('jpg', 'jpeg', 'png')
     ALLOWED_EXTS = {
-        'aadhar_front':   ('pdf', 'jpg', 'jpeg', 'png'),
-        'aadhar_back':    ('pdf', 'jpg', 'jpeg', 'png'),
+        'aadhar_front':   IMAGE_EXTS,
+        'aadhar_back':    IMAGE_EXTS,
+        'aadhar_pdf':     ('pdf',),
         'pan_card':       ('pdf', 'jpg', 'jpeg', 'png'),
         'passport_front': IMAGE_EXTS,
         'passport_back':  IMAGE_EXTS,

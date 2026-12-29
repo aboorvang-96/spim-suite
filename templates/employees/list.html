@@ -858,52 +858,8 @@ async function addMasterValue(kind) {
                         <div class="flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-wider">Document Uploads</div>
                         <div class="flex-1 h-px bg-slate-100 ml-3"></div>
                     </div>
-                    <p class="text-xs text-slate-400">Optional. You can select multiple files in each box.</p>
-                    <div class="form-group" data-doc-block="aadhar_front">
-                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Aadhar Front</label>
-                        <input type="file" name="doc_aadhar_front" multiple accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Aadhar Front">
-                        <!-- Existing files for this document type (filled by the Edit flow; empty when adding) -->
-                        <ul class="doc-list" data-doc-type="aadhar_front" style="list-style:none;margin:6px 0 0;padding:0;"></ul>
-                    </div>
-                    <div class="form-group" data-doc-block="aadhar_back">
-                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Aadhar Back</label>
-                        <input type="file" name="doc_aadhar_back" multiple accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Aadhar Back">
-                        <!-- Existing files for this document type (filled by the Edit flow; empty when adding) -->
-                        <ul class="doc-list" data-doc-type="aadhar_back" style="list-style:none;margin:6px 0 0;padding:0;"></ul>
-                    </div>
-                    <div class="form-group" data-doc-block="pan_card">
-                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">PAN Card</label>
-                        <input type="file" name="doc_pan_card" multiple accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="PAN Card">
-                        <!-- Existing files for this document type (filled by the Edit flow; empty when adding) -->
-                        <ul class="doc-list" data-doc-type="pan_card" style="list-style:none;margin:6px 0 0;padding:0;"></ul>
-                    </div>
-                    <div class="form-group" data-doc-block="passport_front">
-                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Passport Front</label>
-                        <input type="file" name="doc_passport_front" multiple accept=".jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Passport Front">
-                        <p class="text-xs text-slate-400 mt-1">Images only (JPG / PNG).</p>
-                        <!-- Existing files for this document type (filled by the Edit flow; empty when adding) -->
-                        <ul class="doc-list" data-doc-type="passport_front" style="list-style:none;margin:6px 0 0;padding:0;"></ul>
-                    </div>
-                    <div class="form-group" data-doc-block="passport_back">
-                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Passport Back</label>
-                        <input type="file" name="doc_passport_back" multiple accept=".jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Passport Back">
-                        <p class="text-xs text-slate-400 mt-1">Images only (JPG / PNG).</p>
-                        <!-- Existing files for this document type (filled by the Edit flow; empty when adding) -->
-                        <ul class="doc-list" data-doc-type="passport_back" style="list-style:none;margin:6px 0 0;padding:0;"></ul>
-                    </div>
-                    <div class="form-group" data-doc-block="passport_pdf">
-                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Passport (PDF)</label>
-                        <input type="file" name="doc_passport_pdf" multiple accept=".pdf" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Passport (PDF)">
-                        <p class="text-xs text-slate-400 mt-1">Use this instead of Front/Back if your passport is a single PDF.</p>
-                        <!-- Existing files for this document type (filled by the Edit flow; empty when adding) -->
-                        <ul class="doc-list" data-doc-type="passport_pdf" style="list-style:none;margin:6px 0 0;padding:0;"></ul>
-                    </div>
-                    <div class="form-group" data-doc-block="certificate">
-                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Certificates</label>
-                        <input type="file" name="doc_certificate" multiple accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Certificates">
-                        <!-- Existing files for this document type (filled by the Edit flow; empty when adding) -->
-                        <ul class="doc-list" data-doc-type="certificate" style="list-style:none;margin:6px 0 0;padding:0;"></ul>
-                    </div>
+                    <p class="text-xs text-slate-400">Optional. For Aadhar and Passport choose Image (front, back optional) or PDF. PAN Card and Certificates accept several files.</p>
+                    {% include 'employees/_step4_documents.html' with prefix='add' %}
                 </div>
             </div>
 
