@@ -908,6 +908,9 @@ document.addEventListener('DOMContentLoaded', function() {
         .then(function(r){ return r.json(); })
         .then(function(data) {
             if (data.success) {
+                if (data.warnings && data.warnings.length) {
+                    alert('Employee saved, but some documents were not uploaded:\n\n' + data.warnings.join('\n'));
+                }
                 closeModal('editEmpModal');
                 location.reload();
             } else {

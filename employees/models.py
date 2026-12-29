@@ -31,7 +31,14 @@ def employee_doc_upload_to(instance, filename):
     yet when a brand-new employee's files are first written. The bucket has
     AWS_S3_FILE_OVERWRITE=False so same-named files never overwrite each other.
     """
-    folder = (instance.employee_id or '').strip().replace('/', '_') or 'unassigned'
+    # NB: on EmployeeDocument, `instance.employee_id` is the FK's integer pk,
+    # not the employee code string; read the code from the related Employee.
+    code = ''
+    try:
+        code = (instance.employee.employee_id or '')
+    except Exception:
+        pass
+    folder = str(code).strip().replace('/', '_') or 'unassigned'
     return f'employees/docs/{folder}/{filename}'
 
 

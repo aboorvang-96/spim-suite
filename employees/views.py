@@ -252,7 +252,7 @@ def employee_list(request):
 MAX_DOC_BYTES = 10 * 1024 * 1024  # 10 MB per uploaded document
 
 
-def _save_employee_documents(request, employee):
+def _save_employee_documents(request, employee, problems=None):
     """Create EmployeeDocument rows from request.FILES ('doc_<doc_type>', multi).
 
     Invalid files (wrong extension for that doc type, too large) are skipped
@@ -268,16 +268,26 @@ def _save_employee_documents(request, employee):
                 continue
             ext = os.path.splitext(f.name)[1].lstrip('.').lower()
             if ext not in allowed:
-                messages.warning(request, f"Skipped '{f.name}': {dict(EmployeeDocument.DOC_TYPES)[doc_type]} accepts {', '.join(allowed).upper()} only.")
+                _msg = f"Skipped '{f.name}': {dict(EmployeeDocument.DOC_TYPES)[doc_type]} accepts {', '.join(allowed).upper()} only."
+                messages.warning(request, _msg)
+                if problems is not None: problems.append(_msg)
                 continue
             if f.size > MAX_DOC_BYTES:
-                messages.warning(request, f"Skipped '{f.name}': file is larger than 10 MB.")
+                _msg = f"Skipped '{f.name}': file is larger than 10 MB."
+                messages.warning(request, _msg)
+                if problems is not None: problems.append(_msg)
                 continue
             try:
                 EmployeeDocument.objects.create(employee=employee, doc_type=doc_type, file=f)
                 saved += 1
             except Exception:
-                messages.warning(request, f"Could not upload '{f.name}'. Please try again from Edit.")
+                import logging
+                logging.getLogger(__name__).exception(
+                    'EmployeeDocument upload failed (employee=%s, doc_type=%s, file=%s)',
+                    employee.pk, doc_type, f.name)
+                _msg = f"Could not upload '{f.name}'. Please try again from Edit."
+                messages.warning(request, _msg)
+                if problems is not None: problems.append(_msg)
     return saved
 
 
@@ -745,8 +755,10 @@ def employee_edit_ajax(request, pk):
             except Exception:
                 pass  # storage hiccup must not block removing the row
             _doc.delete()
-    _save_employee_documents(request, employee)
-    return JsonResponse({'success': True})
+    _doc_problems = []
+    _save_employee_documents(request, employee, _doc_problems)
+    # 'warnings' is an additive key: skipped/failed uploads were previously invisible here.
+    return JsonResponse({'success': True, 'warnings': _doc_problems})
 
 
 @login_required
