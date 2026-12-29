@@ -28,8 +28,13 @@ def _comma_join_distinct(values):
     return ', '.join(out)
 
 
-def group_card_rows(expense_entries=None, income_entries=None):
+def group_card_rows(expense_entries=None, income_entries=None,
+                    income_per_entry=False):
     """Return a list of per-date rows (date ASC) plus totals.
+
+    income_per_entry=True (Income page + Income downloads): every income
+    entry is its own row, sorted (date, id) — nothing is merged by date.
+    Default False keeps the Expense page's one-row-per-date behaviour.
 
     expense_entries: iterable of dicts {id, date, amount (Decimal),
                      category ('food'|'room'|…|''), remarks}
@@ -78,10 +83,13 @@ def group_card_rows(expense_entries=None, income_entries=None):
             'income_items':  [],
         }
 
-    def _slot(d):
-        g = by_date.get(d)
+    def _slot(d, unique=None):
+        # `unique` (income_per_entry) gives every entry its own row; rows still
+        # sort by (date, id) below.
+        key = d if unique is None else (d, unique)
+        g = by_date.get(key)
         if g is None:
-            g = by_date[d] = _new_slot(d)
+            g = by_date[key] = _new_slot(d)
         return g
 
     # The single "Additional" row: entries carrying the reserved marker (or
@@ -121,7 +129,12 @@ def group_card_rows(expense_entries=None, income_entries=None):
             continue
         amt = i.get('amount') or Decimal('0')
         extra = bool(i.get('additional')) or is_additional(i.get('remarks'))
-        g = add_slot if extra else _slot(d)
+        if extra:
+            g = add_slot
+        elif income_per_entry:
+            g = _slot(d, (int(i.get('id') or 0), len(by_date)))
+        else:
+            g = _slot(d)
         g['credit'] += amt
         credit_total += amt
         _rem = strip_marker(i.get('remarks')) if extra else (i.get('remarks') or '')
@@ -162,7 +175,11 @@ def group_card_rows(expense_entries=None, income_entries=None):
         ]
         return g
 
-    rows = [_finalize(by_date[d]) for d in sorted(by_date.keys())]
+    def _sort_key(k):
+        # Plain date keys (merged rows) vs (date, (id, n)) keys (per-entry).
+        return (k, (0, 0)) if not isinstance(k, tuple) else k
+
+    rows = [_finalize(by_date[k]) for k in sorted(by_date.keys(), key=_sort_key)]
 
     # Additional row — always present (even with no entries), always last.
     additional = _finalize(add_slot)

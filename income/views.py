@@ -802,7 +802,7 @@ def _group_incomes_by_site(incomes, user, seed_names=None,
             'additional':   _is_add(getattr(t, 'remarks', '')),
             'remarks':      getattr(t, 'remarks', '') or getattr(t, 'description', '') or '',
         } for t in _c.get('transactions', [])]
-        _g = _grp(None, _inc_items)
+        _g = _grp(None, _inc_items, income_per_entry=True)
         _c['entry_rows']   = _g['rows']
         _c['additional']   = _g['additional']
         _c['entry_credit'] = _g['credit_total']
@@ -1507,7 +1507,7 @@ def _income_card_rows(admin_id, site_key, start, end):
         'additional':   _is_add(i.remarks),
         'remarks':      i.remarks or i.description or '',
     } for i in qs if resolver.key(i.location_site) == skey]
-    grouped = _grp(None, _items)
+    grouped = _grp(None, _items, income_per_entry=True)
 
     ledger = build_range_site_ledger(admin_id, start, end)
     credit  = ledger['credit'].get(skey, _D('0'))
