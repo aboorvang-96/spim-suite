@@ -281,13 +281,76 @@ def _save_employee_documents(request, employee):
     return saved
 
 
+ADDITIONAL_TEXT_FIELDS = (
+    ('address', 2000), ('parents_name', 150), ('spouse_name', 150),
+    ('nominee_name', 150), ('nominee_relation', 50), ('aadhar_number', 12),
+    ('pan_number', 10), ('passport_number', 20),
+)
+
+
+def _clean_additional_info(post):
+    """Validate the 8 "Additional Information" text fields from a POST.
+
+    Only keys actually present in `post` are returned, so a form that does not
+    carry them can never blank existing data. Returns (values, error_or_None);
+    blank values come back as None (the columns are nullable).
+    """
+    values = {}
+    for name, max_len in ADDITIONAL_TEXT_FIELDS:
+        if name not in post:
+            continue
+        val = (post.get(name) or '').strip()
+        if name == 'pan_number':
+            val = val.upper()
+        if len(val) > max_len:
+            return {}, f"{name.replace('_', ' ').capitalize()}: must be {max_len} characters or fewer."
+        if name == 'aadhar_number' and val and not (val.isdigit() and len(val) == 12):
+            return {}, 'Aadhar number must be exactly 12 digits.'
+        values[name] = val or None
+    return values, None
+
+
+@login_required
+def employee_additional_info(request, pk):
+    """JSON: the Additional Information text fields + uploaded documents.
+
+    Feeds the Employee Details card and the Edit modal. Tenant-scoped by the
+    owning employee's admin_id. Document links are the storage's signed URLs.
+    """
+    admin_id = get_admin_id(request.user)
+    employee = get_object_or_404(Employee, pk=pk, admin_id=admin_id)
+    labels = dict(EmployeeDocument.DOC_TYPES)
+    docs = []
+    for d in EmployeeDocument.objects.filter(employee=employee, employee__admin_id=admin_id):
+        try:
+            url = d.file.url
+        except Exception:
+            url = ''
+        docs.append({
+            'id': d.pk, 'doc_type': d.doc_type, 'label': labels.get(d.doc_type, d.doc_type),
+            'filename': d.filename, 'url': url,
+        })
+    return JsonResponse({
+        'success': True,
+        'fields': {name: (getattr(employee, name) or '') for name, _ in ADDITIONAL_TEXT_FIELDS},
+        'documents': docs,
+    })
+
+
 @login_required
 def add_employee(request):
     if request.method == 'POST':
         admin_id = get_admin_id(request.user)
         form = EmployeeForm(request.POST, request.FILES, admin_id=admin_id)
+        extra_info, extra_err = _clean_additional_info(request.POST)
+        if form.is_valid() and extra_err:
+            request.session['add_employee_prefill'] = {k: v for k, v in request.POST.items() if k != 'csrfmiddlewaretoken'}
+            messages.error(request, extra_err)
+            return redirect('employees:list')
         if form.is_valid():
             employee = form.save(commit=False)
+            for _f, _v in extra_info.items():
+                setattr(employee, _f, _v)
             employee.created_by = request.user
             employee.admin_id = admin_id
 
@@ -439,6 +502,14 @@ def employee_edit_ajax(request, pk):
     name = request.POST.get('name', '').strip()
     if not name:
         return JsonResponse({'success': False, 'error': 'Name is required'})
+    # Additional Information text fields: applied only when the modal confirms
+    # it loaded the current values (additional_loaded=1), so a fast submit can
+    # never overwrite stored data with blanks.
+    extra_info = {}
+    if request.POST.get('additional_loaded') == '1':
+        extra_info, extra_err = _clean_additional_info(request.POST)
+        if extra_err:
+            return JsonResponse({'success': False, 'error': extra_err})
     original_role  = (employee.designation or '').strip().lower()
     original_level = (employee.level or '').strip().lower()
     employee.name                = name
@@ -511,8 +582,27 @@ def employee_edit_ajax(request, pk):
     level_changed = (employee.level or '').strip().lower() != original_level
     if (role_changed or level_changed) and not salary_str:
         _apply_role_level_salary(employee, admin_id, force=True)
+    for _f, _v in extra_info.items():
+        setattr(employee, _f, _v)
     employee.save()
     _sync_employee_location(employee, request.user)
+
+    # Documents: remove the ticked ones (tenant-safe), then add new uploads.
+    _del_ids = []
+    for _raw in request.POST.getlist('delete_doc_ids'):
+        try:
+            _del_ids.append(int(_raw))
+        except (TypeError, ValueError):
+            continue
+    if _del_ids:
+        for _doc in EmployeeDocument.objects.filter(
+                id__in=_del_ids, employee=employee, employee__admin_id=admin_id):
+            try:
+                _doc.file.delete(save=False)
+            except Exception:
+                pass  # storage hiccup must not block removing the row
+            _doc.delete()
+    _save_employee_documents(request, employee)
     return JsonResponse({'success': True})
 
 

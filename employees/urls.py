@@ -12,6 +12,7 @@ urlpatterns = [
     path('<int:pk>/bank/', views.bank_details, name='bank_details'),
     path('<int:pk>/pf/', views.pf_details, name='pf_details'),
     path('<int:pk>/edit/ajax/', views.employee_edit_ajax, name='edit_ajax'),
+    path('<int:pk>/additional/', views.employee_additional_info, name='additional_info'),
     path('<int:pk>/salary/', views.salary_management, name='salary_management'),
     path('salary/add/', views.add_salary, name='add_salary'),
     path('export/json/', views.export_json_employees, name='export_json'),

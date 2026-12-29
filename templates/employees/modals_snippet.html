@@ -91,6 +91,15 @@ Included by list.html.
                     </div>
                 </div>
             </div>
+            {# Additional Information (read-only; filled from /employees/<id>/additional/) #}
+            <div id="edm-additional" style="display:none;">
+                <div class="sec-title" style="margin-top:14px;">ℹ️ ADDITIONAL INFORMATION</div>
+                <div id="edm-additional-fields"></div>
+                <div id="edm-additional-docs" style="display:none;">
+                    <label class="modal-label" style="margin-top:10px;">Documents</label>
+                    <div id="edm-additional-docs-list"></div>
+                </div>
+            </div>
         </div>
         <div class="modal-footer">
             <button type="button" class="btn border-slate-200 text-slate-800 rounded-10 px-6 py-2 font-semibold" onclick="closeModal('emp-details-modal')">Close</button>
@@ -201,6 +210,57 @@ Included by list.html.
                         </label>
                     </div>
                 </div>
+            </div>
+            {# Additional Information (values/documents loaded from /employees/<id>/additional/) #}
+            <div class="modal-body" style="padding-top:0;">
+                <input type="hidden" name="additional_loaded" id="edit-additional-loaded" value="0">
+                <div class="sec-title">ℹ️ ADDITIONAL INFORMATION</div>
+                <div class="modal-grid" style="grid-template-columns:1fr;">
+                    <div>
+                        <label class="modal-label">Address</label>
+                        <textarea name="address" id="edit-emp-address" rows="3" class="modal-input" placeholder="Door no., street, city, state, PIN"></textarea>
+                    </div>
+                </div>
+                <div class="modal-grid">
+                    <div>
+                        <label class="modal-label">Parents Name</label>
+                        <input type="text" name="parents_name" id="edit-emp-parents_name" maxlength="150" class="modal-input" placeholder="Father / Mother name">
+                    </div>
+                    <div>
+                        <label class="modal-label">Spouse Name</label>
+                        <input type="text" name="spouse_name" id="edit-emp-spouse_name" maxlength="150" class="modal-input" placeholder="Spouse name">
+                    </div>
+                </div>
+                <div class="modal-grid">
+                    <div>
+                        <label class="modal-label">Nominee Name</label>
+                        <input type="text" name="nominee_name" id="edit-emp-nominee_name" maxlength="150" class="modal-input" placeholder="Nominee full name">
+                    </div>
+                    <div>
+                        <label class="modal-label">Relation with Employee</label>
+                        <input type="text" name="nominee_relation" id="edit-emp-nominee_relation" maxlength="50" class="modal-input" placeholder="e.g. Wife, Son">
+                    </div>
+                </div>
+                <div class="modal-grid">
+                    <div>
+                        <label class="modal-label">Aadhar Number</label>
+                        <input type="text" name="aadhar_number" id="edit-emp-aadhar_number" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" class="modal-input" style="font-family:monospace;" placeholder="12-digit Aadhar number" title="12-digit Aadhar number (digits only)" oninput="this.value=this.value.replace(/\D/g,'')">
+                    </div>
+                    <div>
+                        <label class="modal-label">PAN Number</label>
+                        <input type="text" name="pan_number" id="edit-emp-pan_number" maxlength="10" class="modal-input" style="font-family:monospace;text-transform:uppercase;" placeholder="e.g. ABCDE1234F" oninput="this.value=this.value.toUpperCase()">
+                    </div>
+                </div>
+                <div class="modal-grid">
+                    <div>
+                        <label class="modal-label">Passport Number</label>
+                        <input type="text" name="passport_number" id="edit-emp-passport_number" maxlength="20" class="modal-input" style="font-family:monospace;" placeholder="Passport number">
+                    </div>
+                    <div></div>
+                </div>
+                <div class="sec-title" style="margin-top:14px;">📎 DOCUMENT UPLOADS</div>
+                <p style="font-size:.75rem;color:#94a3b8;margin:0 0 6px;">Optional. Select multiple files per box. Tick "Remove" to delete an existing file when you save.</p>
+                <div id="edit-emp-docs"></div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn border-slate-200 text-slate-800 rounded-10 px-6 py-2 font-semibold" onclick="closeModal('editEmpModal')">Cancel</button>
@@ -498,7 +558,136 @@ function openEmpDetailsModal(id, name, empId, role, location, site, salary, pass
         edmType.innerText = empType === 'CONTRACT' ? 'Contract Employee' : (empType === 'PAINT_TEAM' ? 'Paint Team' : (empType === 'REGULAR' ? 'Regular Employee' : '—'));
         document.getElementById('edm-type-wrap').style.visibility = empType ? 'visible' : 'hidden';
     }
+    loadAdditionalForDetails(id);
     openModal('emp-details-modal');
+}
+
+/* ── Additional Information (Details card + Edit modal) ──
+   Data comes from GET /employees/<id>/additional/ (tenant-scoped JSON with
+   signed document URLs). All user-supplied text is inserted with textContent. */
+var ADDL_FIELD_LABELS = [
+    ['address', 'Address'], ['parents_name', 'Parents Name'], ['spouse_name', 'Spouse Name'],
+    ['nominee_name', 'Nominee Name'], ['nominee_relation', 'Relation with Employee'],
+    ['aadhar_number', 'Aadhar Number'], ['pan_number', 'PAN Number'], ['passport_number', 'Passport Number']
+];
+var ADDL_DOC_TYPES = [
+    ['aadhar_front', 'Aadhar Front', '.pdf,.jpg,.jpeg,.png', ''],
+    ['aadhar_back', 'Aadhar Back', '.pdf,.jpg,.jpeg,.png', ''],
+    ['pan_card', 'PAN Card', '.pdf,.jpg,.jpeg,.png', ''],
+    ['passport_front', 'Passport Front', '.jpg,.jpeg,.png', 'Images only (JPG / PNG).'],
+    ['passport_back', 'Passport Back', '.jpg,.jpeg,.png', 'Images only (JPG / PNG).'],
+    ['passport_pdf', 'Passport (PDF)', '.pdf', 'Use this instead of Front/Back if your passport is a single PDF.'],
+    ['certificate', 'Certificates', '.pdf,.jpg,.jpeg,.png', '']
+];
+function _safeUrl(u) { return (typeof u === 'string' && /^(https?:)?\//i.test(u)) ? u : ''; }
+function _downloadLink(doc) {
+    var a = document.createElement('a');
+    var href = _safeUrl(doc.url);
+    if (href) { a.href = href; a.target = '_blank'; a.rel = 'noopener'; }
+    a.textContent = 'Download';
+    a.style.cssText = 'text-decoration:underline;margin-left:8px;';
+    return a;
+}
+function _fetchAdditional(id) {
+    return fetch('/employees/' + encodeURIComponent(id) + '/additional/', { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+        .then(function(d) { if (!d || !d.success) throw new Error('bad'); return d; });
+}
+
+function loadAdditionalForDetails(id) {
+    var wrap = document.getElementById('edm-additional');
+    if (!wrap) return;
+    wrap.style.display = 'none';
+    var fieldsEl = document.getElementById('edm-additional-fields');
+    var docsWrap = document.getElementById('edm-additional-docs');
+    var docsEl = document.getElementById('edm-additional-docs-list');
+    fieldsEl.textContent = ''; docsEl.textContent = ''; docsWrap.style.display = 'none';
+    _fetchAdditional(id).then(function(d) {
+        if (String(_edmData.id) !== String(id)) return;  // user moved on
+        var any = false;
+        ADDL_FIELD_LABELS.forEach(function(p) {
+            var v = d.fields && d.fields[p[0]];
+            if (!v) return;
+            any = true;
+            var row = document.createElement('div');
+            row.style.marginTop = '8px';
+            var lab = document.createElement('label'); lab.className = 'modal-label'; lab.textContent = p[1];
+            var val = document.createElement('p'); val.className = 'text-slate-700'; val.textContent = v;
+            val.style.whiteSpace = 'pre-wrap';
+            row.appendChild(lab); row.appendChild(val); fieldsEl.appendChild(row);
+        });
+        var byType = {};
+        (d.documents || []).forEach(function(doc) { (byType[doc.doc_type] = byType[doc.doc_type] || []).push(doc); });
+        ADDL_DOC_TYPES.forEach(function(t) {
+            var list = byType[t[0]];
+            if (!list || !list.length) return;
+            any = true; docsWrap.style.display = '';
+            var grp = document.createElement('div'); grp.style.marginTop = '6px';
+            var h = document.createElement('p'); h.style.fontWeight = '600'; h.textContent = t[1];
+            grp.appendChild(h);
+            list.forEach(function(doc) {
+                var line = document.createElement('p'); line.style.fontSize = '.85rem';
+                line.appendChild(document.createTextNode(doc.filename + ' \u2014'));
+                line.appendChild(_downloadLink(doc));
+                grp.appendChild(line);
+            });
+            docsEl.appendChild(grp);
+        });
+        wrap.style.display = any ? '' : 'none';
+    }).catch(function() { /* card stays unchanged if the extra data can't load */ });
+}
+
+function _buildEditDocBlocks() {
+    var host = document.getElementById('edit-emp-docs');
+    if (!host || host.dataset.built) return;
+    host.dataset.built = '1';
+    ADDL_DOC_TYPES.forEach(function(t) {
+        var block = document.createElement('div');
+        block.style.marginBottom = '12px';
+        var lab = document.createElement('label'); lab.className = 'modal-label'; lab.textContent = t[1];
+        var ul = document.createElement('ul');
+        ul.id = 'edit-docs-' + t[0]; ul.style.cssText = 'list-style:none;margin:0 0 4px;padding:0;';
+        var inp = document.createElement('input');
+        inp.type = 'file'; inp.name = 'doc_' + t[0]; inp.multiple = true; inp.accept = t[2];
+        inp.id = 'edit-docin-' + t[0]; inp.className = 'modal-input';
+        block.appendChild(lab); block.appendChild(ul); block.appendChild(inp);
+        if (t[3]) { var n = document.createElement('p'); n.style.cssText = 'font-size:.75rem;color:#94a3b8;margin:2px 0 0;'; n.textContent = t[3]; block.appendChild(n); }
+        host.appendChild(block);
+    });
+}
+
+function loadAdditionalForEdit(id) {
+    _buildEditDocBlocks();
+    var loaded = document.getElementById('edit-additional-loaded');
+    if (loaded) loaded.value = '0';  // stays 0 until the stored values are in the form
+    ADDL_FIELD_LABELS.forEach(function(p) { var el = document.getElementById('edit-emp-' + p[0]); if (el) el.value = ''; });
+    ADDL_DOC_TYPES.forEach(function(t) {
+        var ul = document.getElementById('edit-docs-' + t[0]); if (ul) ul.textContent = '';
+        var inp = document.getElementById('edit-docin-' + t[0]); if (inp) inp.value = '';
+    });
+    _fetchAdditional(id).then(function(d) {
+        if (String(document.getElementById('edit-emp-pk').value) !== String(id)) return;
+        ADDL_FIELD_LABELS.forEach(function(p) {
+            var el = document.getElementById('edit-emp-' + p[0]);
+            if (el) el.value = (d.fields && d.fields[p[0]]) || '';
+        });
+        (d.documents || []).forEach(function(doc) {
+            var ul = document.getElementById('edit-docs-' + doc.doc_type);
+            if (!ul) return;
+            var li = document.createElement('li');
+            li.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:.85rem;padding:2px 0;';
+            var name = document.createElement('span'); name.textContent = doc.filename;
+            var rm = document.createElement('label');
+            rm.style.cssText = 'margin-left:auto;font-size:.75rem;color:#ef4444;cursor:pointer;';
+            var cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.name = 'delete_doc_ids'; cb.value = String(doc.id);
+            cb.onchange = function() { name.style.textDecoration = cb.checked ? 'line-through' : ''; name.style.opacity = cb.checked ? '.5' : ''; };
+            rm.appendChild(cb); rm.appendChild(document.createTextNode(' Remove'));
+            li.appendChild(name); li.appendChild(_downloadLink(doc)); li.appendChild(rm);
+            ul.appendChild(li);
+        });
+        if (loaded) loaded.value = '1';
+    }).catch(function() { /* values not loaded: additional_loaded stays 0, so saving cannot blank them */ });
 }
 
 function previewEditEmpPhoto(input) {
@@ -582,6 +771,7 @@ function openEditEmpModal() {
     var rateEl = document.getElementById('edit-emp-rate');
     if (rateEl) rateEl.value = (d.salary && parseFloat(d.salary) > 0) ? d.salary : '';
     syncEditEmpRate();
+    loadAdditionalForEdit(d.id);
     closeModal('emp-details-modal');
     openModal('editEmpModal');
 }
