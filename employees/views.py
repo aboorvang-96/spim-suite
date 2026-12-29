@@ -294,7 +294,7 @@ def _save_employee_documents(request, employee, problems=None):
 ADDITIONAL_TEXT_FIELDS = (
     ('address', 2000), ('parents_name', 150), ('spouse_name', 150),
     ('nominee_name', 150), ('nominee_relation', 50), ('aadhar_number', 12),
-    ('pan_number', 10), ('passport_number', 20),
+    ('pan_number', 10), ('passport_number', 20), ('blood_group', 3),
 )
 
 
@@ -316,6 +316,8 @@ def _clean_additional_info(post):
             return {}, f"{name.replace('_', ' ').capitalize()}: must be {max_len} characters or fewer."
         if name == 'aadhar_number' and val and not (val.isdigit() and len(val) == 12):
             return {}, 'Aadhar number must be exactly 12 digits.'
+        if name == 'blood_group' and val and val not in dict(Employee.BLOOD_GROUPS):
+            return {}, 'Select a valid blood group.'
         values[name] = val or None
     return values, None
 

@@ -75,6 +75,9 @@ class Employee(models.Model):
     aadhar_number       = models.CharField(max_length=12, blank=True, null=True, validators=[_aadhar_validator])
     pan_number          = models.CharField(max_length=10, blank=True, null=True)
     passport_number     = models.CharField(max_length=20, blank=True, null=True)
+    BLOOD_GROUPS = [('A+', 'A+'), ('A-', 'A-'), ('B+', 'B+'), ('B-', 'B-'),
+                    ('AB+', 'AB+'), ('AB-', 'AB-'), ('O+', 'O+'), ('O-', 'O-')]
+    blood_group         = models.CharField(max_length=3, blank=True, null=True, choices=BLOOD_GROUPS)
     # DEPRECATED (Phase 2b): single-file document fields superseded by the
     # EmployeeDocument related model (multi-file). Kept, unused by the UI, so no
     # destructive migration is needed; a future phase can drop them.
