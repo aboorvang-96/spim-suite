@@ -4106,6 +4106,32 @@ function _regEmpNameMatches(e, q) {
     return !q || String((e && e.name) || '').toLowerCase().includes(q.toLowerCase());
 }
 
+/* Effective date window for a download: the Summary's From/To when set
+   (verbatim, never clipped to one cycle), else the selected cycle. */
+const REGISTER_MAX_RANGE_DAYS = 366;      // register / vehicle downloads
+const REGISTER_THEMED_MAX_DAYS = 92;      // Contract / Paint Team (one wide table)
+function _registerRange(cycle) {
+    const f = document.getElementById('sumFromDate')?.value || '';
+    const t = document.getElementById('sumToDate')?.value   || '';
+    const from = f || cycle.start, to = t || cycle.end;
+    return { from: from, to: to, matchesCycle: (from === cycle.start && to === cycle.end) };
+}
+function _isoDaysInclusive(a, b) {
+    return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000) + 1;
+}
+function _fmtDMYiso(iso) { return String(iso).split('-').reverse().join('/'); }
+function _registerRangeLabel(cycle, range) {
+    return range.matchesCycle
+        ? 'Attendance Cycle: ' + cycle.label
+        : 'Date Range: ' + _fmtDMYiso(range.from) + ' \u2192 ' + _fmtDMYiso(range.to);
+}
+function _registerFileBase(cfg) {
+    const from = cfg.range ? cfg.range.from : cfg.cycle.start;
+    const to   = cfg.range ? cfg.range.to   : cfg.cycle.end;
+    return cfg.filePrefix + from + '_to_' + to;
+}
+const _MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
 function _buildRegisterMatrix(cycle, opts) {
     // opts.siteId / opts.machineId (both optional). When either is set,
     // the matrix is NARROWED per spec: only employees with at least one
@@ -4127,8 +4153,11 @@ function _buildRegisterMatrix(cycle, opts) {
     // download.
     const fromOverride = document.getElementById('sumFromDate')?.value || '';
     const toOverride   = document.getElementById('sumToDate')?.value   || '';
-    const fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
-    const toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
+    let fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
+    let toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
+    // The caller's explicit range (From/To, else the cycle) wins: no clipping
+    // to a single cycle.
+    if (opts && opts.range) { fromDate = opts.range.from; toDate = opts.range.to; }
 
     // Pre-filter the employee pool by scope. Vehicles ride the same
     // Employee table via is_vehicle=True — the two downloads MUST never
@@ -4150,6 +4179,7 @@ function _buildRegisterMatrix(cycle, opts) {
     }
     // Index attendance rows by (empId or empPk fallback) → { date: status }.
     const recMap = {};
+    const machMap = {};   // empKey → { date → machine name } (working days only)
     const empKeysWithMatch = new Set();
     const datesWithMatch   = new Set();
     records.forEach(r => {
@@ -4157,6 +4187,10 @@ function _buildRegisterMatrix(cycle, opts) {
         if (!key) return;
         if (!recMap[key]) recMap[key] = {};
         recMap[key][r.date] = r.status;
+        if (r.status === 'Present' || r.status === 'Half Day') {
+            const mn = r.machineName || ((r.machineId && (PROJECT_MACHINES.find(x => x.id === r.machineId) || {}).name) || '');
+            if (mn) { (machMap[key] || (machMap[key] = {}))[r.date] = mn; }
+        }
         empKeysWithMatch.add(key);
         datesWithMatch.add(r.date);
     });
@@ -4191,6 +4225,28 @@ function _buildRegisterMatrix(cycle, opts) {
         ? employees.filter(e => empKeysWithMatch.has((e.id && String(e.id)) || String(e.pk || '')))
         : employees;
 
+    // Machine info is shown only for the employee register when a filter is
+    // active: one employee → a per-day "Machine" row; several → a trailing
+    // "Machines Worked" column. Unfiltered output stays unchanged.
+    const anyFilter  = filtered || !!nameQ;
+    const machineMode = (scope === 'employees' && anyFilter && empPool.length > 0)
+        ? (empPool.length === 1 ? 'row' : 'column') : '';
+    // Calendar-month blocks only for a custom range that spans months.
+    const blocked = !!(opts && opts.range && !opts.range.matchesCycle) &&
+                    new Set(dates.map(d => d.iso.slice(0, 7))).size > 1;
+    const blocks = [];
+    if (blocked) {
+        dates.forEach((d, i) => {
+            const k = d.iso.slice(0, 7);
+            const last = blocks[blocks.length - 1];
+            if (last && last.key === k) last.to = i + 1;
+            else blocks.push({ key: k, label: _MONTH_NAMES[d.month - 1] + ' ' + k.slice(0, 4), from: i, to: i + 1 });
+        });
+    } else {
+        blocks.push({ key: '', label: '', from: 0, to: dates.length });
+    }
+    const emptyTotals = () => ({ present: 0, noWeekOff: 0, leave: 0, holiday: 0, weeklyOff: 0, halfDay: 0 });
+
     const rows = empPool.map(emp => {
         const key = (emp.id && String(emp.id)) || String(emp.pk || '');
         const empMap = recMap[key] || {};
@@ -4207,9 +4263,28 @@ function _buildRegisterMatrix(cycle, opts) {
             if (totals.hasOwnProperty(s)) totals[s]++;
             return REGISTER_STATUS_CODE[s] || '';
         });
+        const empMach = machMap[key] || {};
+        const machines = dates.map(d => empMach[d.iso] || '');
+        const machinesWorked = [...new Set(machines.filter(Boolean))].join(', ');
+        const blockTotals = blocks.map(b => {
+            const t = emptyTotals();
+            for (let i = b.from; i < b.to; i++) {
+                const s = empMap[dates[i].iso];
+                if (s === 'Present') t.present++;
+                else if (s === 'No Week Off') t.noWeekOff++;
+                else if (s === 'Leave') t.leave++;
+                else if (s === 'Holiday') t.holiday++;
+                else if (s === 'Weekly Off') t.weeklyOff++;
+                else if (s === 'Half Day') t.halfDay++;
+            }
+            return t;
+        });
         return {
             label: (emp.id || '') + ' / ' + (emp.name || ''),
             empPk: emp.pk || null,
+            machines: machines,
+            machinesWorked: machinesWorked,
+            blockTotals: blockTotals,
             cells: cells,
             present:    totals.Present,
             noWeekOff:  totals['No Week Off'],
@@ -4220,7 +4295,7 @@ function _buildRegisterMatrix(cycle, opts) {
         };
     });
 
-    return { dates: dates, rows: rows, filtered: filtered };
+    return { dates: dates, rows: rows, filtered: filtered, blocked: blocked, blocks: blocks, machineMode: machineMode };
 }
 
 /* Guard against the initial page-load race — the DOMContentLoaded chain
@@ -4475,9 +4550,25 @@ function _runRegisterExport(scope, format) {
         const siteLabel    = _selectedSiteLabel();
         const machineLabel = _selectedMachineLabel();
         const employeeLabel = _regEmpNameFilter();
+        // Effective window: the Summary's From/To (verbatim) or the cycle.
+        const range = _registerRange(cycle);
+        if (range.from > range.to) {
+            _regAlert('From Date is after To Date. Fix the date range and try again.', 'error');
+            return;
+        }
+        const rangeDays = _isoDaysInclusive(range.from, range.to);
+        if (rangeDays > REGISTER_MAX_RANGE_DAYS) {
+            _regAlert('The selected date range is ' + rangeDays + ' days. Please choose 12 months or less for a download.', 'error');
+            return;
+        }
+        if ((scope === 'contracts' || scope === 'paintteam') && rangeDays > REGISTER_THEMED_MAX_DAYS) {
+            _regAlert('The Contract / Paint Team summary shows every day as a column. Please choose ' + REGISTER_THEMED_MAX_DAYS + ' days or less (selected: ' + rangeDays + ').', 'error');
+            return;
+        }
+        const rangeLabel = _registerRangeLabel(cycle, range);
         _setRegisterDownloadBusy(true);
         _ensureEmployeesLoaded(function() {
-        ensureServerDataFetched(cycle.start, cycle.end, function() {
+        ensureServerDataFetched(range.from, range.to, function() {
           const salWin = _registerSalaryWindow(cycle);
           _fetchRegisterSalary(salWin.from, salWin.to, function(rawSalary) {
           try {
@@ -4491,7 +4582,7 @@ function _runRegisterExport(scope, format) {
             if (scope === 'contracts' || scope === 'paintteam') {
                 // Site-grouped Status/Machine layout (own builder + renderers).
                 // Paint Team: same layout, salaryData=null → no Salary column / Total Salary line.
-                const report = _buildContractSiteReport(cycle, { siteId: siteF, machineId: machF, group: scope }, salWin, salaryData);
+                const report = _buildContractSiteReport(cycle, { siteId: siteF, machineId: machF, group: scope, range: range }, salWin, salaryData);
                 if (report.sections.length === 0 || (report.filtered && report.dates.length === 0)) {
                     _regAlert(cfg.emptyMsg, 'error');
                     return;
@@ -4504,13 +4595,14 @@ function _runRegisterExport(scope, format) {
                     salaryData: (scope === 'paintteam') ? { paintTeam: true } : salaryData,
                     totalLabel: (scope === 'paintteam') ? 'Paint Team Total Salary' : 'Total Salary',
                     siteLabel: siteLabel, machineLabel: machineLabel, employeeLabel: employeeLabel,
+                    range: range, rangeLabel: rangeLabel,
                 };
                 if (format === 'xlsx') _renderContractExcel(cCfg);
                 else                   _renderContractPDF(cCfg);
                 return;
             }
             const matrix = _buildRegisterMatrix(cycle, {
-                siteId: siteF, machineId: machF, scope: scope,
+                siteId: siteF, machineId: machF, scope: scope, range: range,
             });
             // Scope-empty is distinct from filter-empty: a vehicle
             // report on a tenant with no vehicles stops here cleanly,
@@ -4532,6 +4624,8 @@ function _runRegisterExport(scope, format) {
                 siteLabel:    siteLabel,
                 machineLabel: machineLabel,
                 employeeLabel: employeeLabel,
+                range:        range,
+                rangeLabel:   rangeLabel,
             };
             if (format === 'xlsx') _renderRegisterExcel(cfgForRender);
             else                   _renderRegisterPDF(cfgForRender);
@@ -4552,6 +4646,7 @@ function _runRegisterExport(scope, format) {
 
 // ── Excel renderer — called by _runRegisterExport for either scope. ──
 function _renderRegisterExcel(cfg) {
+    if (cfg.matrix.blocked) { _renderRegisterExcelBlocked(cfg); return; }
     const matrix       = cfg.matrix;
     const dates        = matrix.dates;
     const numDateCols  = dates.length;
@@ -4561,12 +4656,15 @@ function _renderRegisterExcel(cfg) {
     const numTotalCols  = TOTAL_HEADERS.length;
     const firstTotalColIdx = 1 + numDateCols;
     const salaryColIdx = includeSalary ? firstTotalColIdx + numTotalCols : -1;
-    const lastColIdx   = includeSalary ? salaryColIdx : (firstTotalColIdx + numTotalCols - 1);
+    const mwCol        = matrix.machineMode === 'column';   // trailing "Machines Worked"
+    const baseLastCol  = includeSalary ? salaryColIdx : (firstTotalColIdx + numTotalCols - 1);
+    const mwColIdx     = mwCol ? baseLastCol + 1 : -1;
+    const lastColIdx   = mwCol ? mwColIdx : baseLastCol;
     const padBlanks = n => Array.from({ length: n }, () => '');
 
     // ── Title rows (span every column) ──
     const titleRow = [cfg.title, ...padBlanks(lastColIdx)];
-    const cycleRow = ['Attendance Cycle: ' + cfg.cycle.label, ...padBlanks(lastColIdx)];
+    const cycleRow = [cfg.rangeLabel || ('Attendance Cycle: ' + cfg.cycle.label), ...padBlanks(lastColIdx)];
     const headerRows = [titleRow, cycleRow];
     if (matrix.filtered || cfg.employeeLabel) {
         const parts = [];
@@ -4584,10 +4682,12 @@ function _renderRegisterExcel(cfg) {
     for (let i = 1; i < numDateCols; i++) headerA.push('');
     TOTAL_HEADERS.forEach(h => headerA.push(h));
     if (includeSalary) headerA.push('Salary');
+    if (mwCol) headerA.push('Machines Worked');
     const headerB = [''];
     dates.forEach(d => headerB.push(matrix.filtered ? d.label : d.dom));
     for (let i = 0; i < numTotalCols; i++) headerB.push('');
     if (includeSalary) headerB.push('');
+    if (mwCol) headerB.push('');
 
     const aoa = [...headerRows, headerA, headerB];
     const headA_r = headerRows.length;
@@ -4601,7 +4701,12 @@ function _renderRegisterExcel(cfg) {
         if (includeSalary) {
             row.push(_fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)));
         }
+        if (mwCol) row.push(r.machinesWorked || '');
         aoa.push(row);
+        if (matrix.machineMode === 'row') {
+            // Second row: the machine worked on each date (blank for WO / leave / holiday).
+            aoa.push(['Machine', ...r.machines, ...padBlanks(numTotalCols + (includeSalary ? 1 : 0))]);
+        }
     });
     // Total Salary = sum of THIS report's rendered rows (not the server's
     // grand total, which covers employees + vehicles together).
@@ -4610,7 +4715,7 @@ function _renderRegisterExcel(cfg) {
     if (includeSalary) {
         const scopedTotal = _sumScopedSalary(matrix.rows, salaryData);
         totalSalaryRowIdx = aoa.length;
-        aoa.push(['Total Salary', ...padBlanks(numDateCols + numTotalCols), _fmtRupees(scopedTotal.toFixed(2))]);
+        aoa.push(['Total Salary', ...padBlanks(numDateCols + numTotalCols), _fmtRupees(scopedTotal.toFixed(2)), ...padBlanks(mwCol ? 1 : 0)]);
         if (salaryData.note) {
             noteRowIdx = aoa.length;
             aoa.push([salaryData.note, ...padBlanks(lastColIdx)]);
@@ -4633,17 +4738,19 @@ function _renderRegisterExcel(cfg) {
             merges.push({ s: { r: noteRowIdx, c: 0 }, e: { r: noteRowIdx, c: lastColIdx } });
         }
     }
+    if (mwCol) merges.push({ s: { r: headA_r, c: mwColIdx }, e: { r: headB_r, c: mwColIdx } });
     ws['!merges'] = merges;
-    const dateColW = matrix.filtered && dates.some(d => d.label.includes('/')) ? 7 : 5;
+    const dateColW = matrix.machineMode === 'row' ? 12 : (matrix.filtered && dates.some(d => d.label.includes('/')) ? 7 : 5);
     const colWidths = [{ wch: 26 }];
     for (let i = 0; i < numDateCols; i++) colWidths.push({ wch: dateColW });
     for (let i = 0; i < numTotalCols; i++) colWidths.push({ wch: 10 });
     if (includeSalary) colWidths.push({ wch: 14 });
+    if (mwCol) colWidths.push({ wch: 34 });
     ws['!cols'] = colWidths;
 
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Register');
-    let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+    let fname = _registerFileBase(cfg);
     if (matrix.filtered) {
         if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
         if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
@@ -4653,6 +4760,7 @@ function _renderRegisterExcel(cfg) {
 
 // ── PDF renderer — called by _runRegisterExport for either scope. ──
 function _renderRegisterPDF(cfg) {
+    if (cfg.matrix.blocked) { _renderRegisterPDFBlocked(cfg); return; }
     const jspdfNs      = window.jspdf;
     const matrix       = cfg.matrix;
     const dates        = matrix.dates;
@@ -4675,7 +4783,9 @@ function _renderRegisterPDF(cfg) {
     const SALARY_COL_W = 16;
     const totalsW = 6 * TOTAL_COL_W + (includeSalary ? SALARY_COL_W : 0);
     const EMP_COL_W = 32;
-    const datesW = usableW - EMP_COL_W - totalsW;
+    const mwCol = matrix.machineMode === 'column';   // trailing "Machines Worked"
+    const MW_COL_W = mwCol ? 30 : 0;
+    const datesW = usableW - EMP_COL_W - totalsW - MW_COL_W;
     const DATE_COL_W = datesW / numDateCols;
 
     const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
@@ -4688,12 +4798,14 @@ function _renderRegisterPDF(cfg) {
     if (includeSalary) {
         headRowA.push({ content: 'Salary', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } });
     }
+    if (mwCol) headRowA.push({ content: 'Machines Worked', rowSpan: 2, styles: { halign: 'center', valign: 'middle' } });
     const headRowB = dates.map(d => ({
         content: matrix.filtered ? d.label : String(d.dom),
         styles: { halign: 'center' }
     }));
 
-    const body = matrix.rows.map(r => {
+    const body = [];
+    matrix.rows.forEach(r => {
         const row = [{ content: r.label, styles: { halign: 'left', fontStyle: 'bold' } }];
         r.cells.forEach(c => row.push({ content: c || '', styles: { halign: 'center' } }));
         [r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay].forEach(v =>
@@ -4705,20 +4817,29 @@ function _renderRegisterPDF(cfg) {
                 styles: { halign: 'right' }
             });
         }
-        return row;
+        if (mwCol) row.push({ content: r.machinesWorked || '', styles: { halign: 'left', fontSize: 6 } });
+        body.push(row);
+        if (matrix.machineMode === 'row') {
+            // Second row: machine worked on each date, aligned under the status row.
+            const mrow = [{ content: 'Machine', styles: { halign: 'left', fontStyle: 'italic' } }];
+            r.machines.forEach(m => mrow.push({ content: m || '', styles: { halign: 'center', fontSize: 4.5 } }));
+            for (let i = 0; i < 6 + (includeSalary ? 1 : 0); i++) mrow.push({ content: '' });
+            body.push(mrow);
+        }
     });
 
     const columnStyles = { 0: { cellWidth: EMP_COL_W } };
     for (let i = 0; i < numDateCols; i++) columnStyles[1 + i] = { cellWidth: DATE_COL_W };
     for (let i = 0; i < 6; i++)             columnStyles[1 + numDateCols + i] = { cellWidth: TOTAL_COL_W };
     if (includeSalary) columnStyles[1 + numDateCols + 6] = { cellWidth: SALARY_COL_W, halign: 'right' };
+    if (mwCol) columnStyles[1 + numDateCols + 6 + (includeSalary ? 1 : 0)] = { cellWidth: MW_COL_W };
 
     // Total Salary = sum of THIS report's rendered rows only.
     const scopedTotal = includeSalary ? _sumScopedSalary(matrix.rows, salaryData) : 0;
     const foot = includeSalary ? [[
         { content: 'Total Salary', colSpan: 1 + numDateCols + 6, styles: { halign: 'right', fontStyle: 'bold' } },
         { content: _fmtRupees(scopedTotal.toFixed(2)), styles: { halign: 'right', fontStyle: 'bold' } }
-    ]] : undefined;
+    ].concat(mwCol ? [{ content: '' }] : [])] : undefined;
 
     const doc = new jspdfNs.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
@@ -4727,7 +4848,7 @@ function _renderRegisterPDF(cfg) {
     doc.text(cfg.title, PAGE_W / 2, TOP_MARGIN, { align: 'center' });
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.text('Attendance Cycle: ' + cfg.cycle.label, PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
+    doc.text(cfg.rangeLabel || ('Attendance Cycle: ' + cfg.cycle.label), PAGE_W / 2, TOP_MARGIN + 5, { align: 'center' });
     let tableStartY = TOP_MARGIN + 9;
     if (matrix.filtered || cfg.employeeLabel) {
         const filterParts = [];
@@ -4796,8 +4917,196 @@ function _renderRegisterPDF(cfg) {
         doc.setTextColor(0, 0, 0);
     }
 
-    let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+    let fname = _registerFileBase(cfg);
     if (matrix.filtered) {
+        if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
+        if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
+    }
+    doc.save(fname + '.pdf');
+}
+
+/* ═══ Multi-month register (custom From/To spanning calendar months) ═══
+   One table per calendar month (all employees; that month's totals), then a
+   "Summary" table with one row per employee: grand totals for the whole range,
+   Salary (full period) and, when filtered to several employees, "Machines
+   Worked". A single filtered employee also gets a per-day "Machine" row under
+   the status row in every month table. */
+function _renderRegisterExcelBlocked(cfg) {
+    const m = cfg.matrix, salaryData = cfg.salaryData, includeSalary = !!salaryData;
+    const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+    const rowMode = m.machineMode === 'row', colMode = m.machineMode === 'column';
+    const maxDates = Math.max.apply(null, m.blocks.map(b => b.to - b.from));
+    const summaryCols = 1 + 6 + (includeSalary ? 1 : 0) + (colMode ? 1 : 0);
+    const lastCol = Math.max(1 + maxDates + 6, summaryCols) - 1;
+    const pad = n => Array.from({ length: Math.max(0, n) }, () => '');
+    const aoa = [], merges = [];
+    const full = text => { merges.push({ s: { r: aoa.length, c: 0 }, e: { r: aoa.length, c: lastCol } }); aoa.push([text, ...pad(lastCol)]); };
+
+    full(cfg.title);
+    full(cfg.rangeLabel);
+    if (m.filtered || cfg.employeeLabel) {
+        const parts = [];
+        if (cfg.employeeLabel) parts.push('Employee: ' + cfg.employeeLabel);
+        if (cfg.siteLabel)     parts.push('Site: '     + cfg.siteLabel);
+        if (cfg.machineLabel)  parts.push('Machine: '  + cfg.machineLabel);
+        full(parts.join('  |  '));
+    }
+    m.blocks.forEach(function(b, bi) {
+        aoa.push([]);
+        full(b.label);
+        const nd = b.to - b.from, rest = lastCol + 1 - (1 + nd + 6);
+        const hA = aoa.length;
+        aoa.push([cfg.idHeader, 'Attendance Dates', ...pad(nd - 1), ...TOTAL_HEADERS, ...pad(rest)]);
+        aoa.push(['', ...m.dates.slice(b.from, b.to).map(d => m.filtered ? d.label : d.dom), ...pad(6), ...pad(rest)]);
+        merges.push({ s: { r: hA, c: 0 }, e: { r: hA + 1, c: 0 } });
+        if (nd > 1) merges.push({ s: { r: hA, c: 1 }, e: { r: hA, c: nd } });
+        for (let i = 0; i < 6; i++) merges.push({ s: { r: hA, c: 1 + nd + i }, e: { r: hA + 1, c: 1 + nd + i } });
+        m.rows.forEach(function(r) {
+            const t = r.blockTotals[bi];
+            aoa.push([r.label, ...r.cells.slice(b.from, b.to), t.present, t.noWeekOff, t.leave, t.holiday, t.weeklyOff, t.halfDay, ...pad(rest)]);
+            if (rowMode) aoa.push(['Machine', ...r.machines.slice(b.from, b.to), ...pad(6), ...pad(rest)]);
+        });
+    });
+
+    // Summary: grand totals per employee for the whole range.
+    aoa.push([]);
+    full('Summary \u2014 ' + _fmtDMYiso(m.dates[0].iso) + ' to ' + _fmtDMYiso(m.dates[m.dates.length - 1].iso));
+    const sumHead = [cfg.idHeader, ...TOTAL_HEADERS];
+    if (includeSalary) sumHead.push('Salary');
+    if (colMode) sumHead.push('Machines Worked');
+    aoa.push([...sumHead, ...pad(lastCol + 1 - sumHead.length)]);
+    m.rows.forEach(function(r) {
+        const row = [r.label, r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay];
+        if (includeSalary) row.push(_fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)));
+        if (colMode) row.push(r.machinesWorked || '');
+        aoa.push([...row, ...pad(lastCol + 1 - row.length)]);
+    });
+    if (includeSalary) {
+        const total = _sumScopedSalary(m.rows, salaryData);
+        const row = ['Total Salary', ...pad(6), _fmtRupees(total.toFixed(2))];
+        aoa.push([...row, ...pad(lastCol + 1 - row.length)]);
+        if (salaryData.note) full(salaryData.note);
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!merges'] = merges;
+    const colWidths = [{ wch: 26 }];
+    for (let i = 1; i <= lastCol; i++) colWidths.push({ wch: rowMode ? 12 : 7 });
+    ws['!cols'] = colWidths;
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Register');
+    let fname = _registerFileBase(cfg);
+    if (m.filtered) {
+        if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
+        if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
+    }
+    XLSX.writeFile(wb, fname + '.xlsx');
+}
+
+function _renderRegisterPDFBlocked(cfg) {
+    const m = cfg.matrix, salaryData = cfg.salaryData, includeSalary = !!salaryData;
+    const rowMode = m.machineMode === 'row', colMode = m.machineMode === 'column';
+    const PAGE_W = 297, PAGE_H = 210, SIDE = 6, TOP = 12;
+    const usableW = PAGE_W - 2 * SIDE;
+    const EMP_COL_W = 32, TOTAL_COL_W = 10, MAX_DATE_W = 9;
+    const TOTAL_HEADERS = ['Total Days Present', 'No Week Off', 'Leave', 'Holiday', 'Weekly Off', 'Half Day'];
+    const doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const styles = { fontSize: 6.5, cellPadding: 1, lineWidth: 0.1, lineColor: [60, 60, 60], overflow: 'linebreak', valign: 'middle' };
+    const headStyles = { fontSize: 7, fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [15, 23, 42], lineWidth: 0.1, lineColor: [60, 60, 60], halign: 'center', valign: 'middle' };
+
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(12);
+    doc.text(cfg.title, PAGE_W / 2, TOP, { align: 'center' });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    doc.text(cfg.rangeLabel, PAGE_W / 2, TOP + 5, { align: 'center' });
+    let y = TOP + 9;
+    if (m.filtered || cfg.employeeLabel) {
+        const parts = [];
+        if (cfg.employeeLabel) parts.push('Employee: ' + cfg.employeeLabel);
+        if (cfg.siteLabel)     parts.push('Site: '     + cfg.siteLabel);
+        if (cfg.machineLabel)  parts.push('Machine: '  + cfg.machineLabel);
+        doc.setFontSize(8);
+        doc.text(parts.join('    '), PAGE_W / 2, TOP + 10, { align: 'center' });
+        y = TOP + 14;
+    }
+    const ensureRoom = need => { if (y > PAGE_H - need) { doc.addPage(); y = TOP; } };
+
+    m.blocks.forEach(function(b, bi) {
+        const nd = b.to - b.from;
+        const dateW = Math.min(MAX_DATE_W, (usableW - EMP_COL_W - 6 * TOTAL_COL_W) / nd);
+        const head = [
+            [{ content: cfg.idHeader, rowSpan: 2, styles: { halign: 'left' } },
+             { content: b.label + ' \u2014 Attendance Dates', colSpan: nd }]
+                .concat(TOTAL_HEADERS.map(h => ({ content: h, rowSpan: 2 }))),
+            m.dates.slice(b.from, b.to).map(d => ({ content: m.filtered ? d.label : String(d.dom) }))
+        ];
+        const body = [];
+        m.rows.forEach(function(r) {
+            const t = r.blockTotals[bi];
+            body.push([{ content: r.label, styles: { halign: 'left', fontStyle: 'bold' } }]
+                .concat(r.cells.slice(b.from, b.to).map(c => ({ content: c || '', styles: { halign: 'center' } })))
+                .concat([t.present, t.noWeekOff, t.leave, t.holiday, t.weeklyOff, t.halfDay].map(v => ({ content: String(v), styles: { halign: 'center' } }))));
+            if (rowMode) {
+                body.push([{ content: 'Machine', styles: { halign: 'left', fontStyle: 'italic' } }]
+                    .concat(r.machines.slice(b.from, b.to).map(mn => ({ content: mn || '', styles: { halign: 'center', fontSize: 4.5 } })))
+                    .concat(Array.from({ length: 6 }, () => ({ content: '' }))));
+            }
+        });
+        const colStyles = { 0: { cellWidth: EMP_COL_W } };
+        for (let i = 0; i < nd; i++) colStyles[1 + i] = { cellWidth: dateW };
+        for (let i = 0; i < 6; i++) colStyles[1 + nd + i] = { cellWidth: TOTAL_COL_W };
+        ensureRoom(40);
+        doc.autoTable({
+            head: head, body: body, startY: y,
+            margin: { left: SIDE, right: SIDE, top: TOP, bottom: 10 },
+            tableWidth: EMP_COL_W + nd * dateW + 6 * TOTAL_COL_W,
+            showHead: 'everyPage', rowPageBreak: 'avoid',
+            styles: styles, headStyles: headStyles, columnStyles: colStyles, theme: 'grid'
+        });
+        y = (doc.lastAutoTable && doc.lastAutoTable.finalY || y) + 6;
+    });
+
+    // Summary table — grand totals per employee for the whole range.
+    ensureRoom(40);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
+    doc.text('Summary \u2014 ' + _fmtDMYiso(m.dates[0].iso) + ' to ' + _fmtDMYiso(m.dates[m.dates.length - 1].iso), SIDE, y);
+    doc.setFont('helvetica', 'normal');
+    y += 3;
+    const sHead = [[cfg.idHeader].concat(TOTAL_HEADERS).concat(includeSalary ? ['Salary'] : []).concat(colMode ? ['Machines Worked'] : [])];
+    const sBody = m.rows.map(function(r) {
+        const row = [{ content: r.label, styles: { halign: 'left', fontStyle: 'bold' } }]
+            .concat([r.present, r.noWeekOff, r.leave, r.holiday, r.weeklyOff, r.halfDay].map(v => ({ content: String(v), styles: { halign: 'center' } })));
+        if (includeSalary) row.push({ content: _fmtRupees(_registerSalaryFor(r.label, r.empPk, salaryData)), styles: { halign: 'right' } });
+        if (colMode) row.push({ content: r.machinesWorked || '', styles: { halign: 'left', fontSize: 6 } });
+        return row;
+    });
+    const sCol = { 0: { cellWidth: 52 } };
+    for (let i = 1; i <= 6; i++) sCol[i] = { cellWidth: 16 };
+    let ci = 7;
+    if (includeSalary) { sCol[ci++] = { cellWidth: 24, halign: 'right' }; }
+    if (colMode)       { sCol[ci++] = { cellWidth: 110 }; }
+    let sFoot;
+    if (includeSalary) {
+        const total = _sumScopedSalary(m.rows, salaryData);
+        sFoot = [[{ content: 'Total Salary', colSpan: 7, styles: { halign: 'right', fontStyle: 'bold' } },
+                  { content: _fmtRupees(total.toFixed(2)), styles: { halign: 'right', fontStyle: 'bold' } }]
+                 .concat(colMode ? [{ content: '' }] : [])];
+    }
+    doc.autoTable({
+        head: sHead, body: sBody, foot: sFoot, showFoot: 'lastPage', startY: y,
+        margin: { left: SIDE, right: SIDE, top: TOP, bottom: 10 },
+        showHead: 'everyPage', rowPageBreak: 'avoid',
+        styles: styles, headStyles: headStyles,
+        footStyles: { fontSize: 7, fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [15, 23, 42], lineWidth: 0.1, lineColor: [60, 60, 60] },
+        columnStyles: sCol, theme: 'grid'
+    });
+    if (includeSalary && salaryData.note) {
+        const afterY = (doc.lastAutoTable && doc.lastAutoTable.finalY) || (PAGE_H - 10);
+        doc.setFont('helvetica', 'italic'); doc.setFontSize(7); doc.setTextColor(90, 90, 90);
+        doc.text(salaryData.note, PAGE_W / 2, afterY + 4, { align: 'center' });
+        doc.setFont('helvetica', 'normal'); doc.setTextColor(0, 0, 0);
+    }
+    let fname = _registerFileBase(cfg);
+    if (m.filtered) {
         if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
         if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
     }
@@ -4823,8 +5132,9 @@ function _buildContractSiteReport(cycle, opts, salWin, salaryData) {
     const filtered  = !!(siteId || machineId);
     const fromOverride = document.getElementById('sumFromDate')?.value || '';
     const toOverride   = document.getElementById('sumToDate')?.value   || '';
-    const fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
-    const toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
+    let fromDate = (filtered && fromOverride && fromOverride > cycle.start) ? fromOverride : cycle.start;
+    let toDate   = (filtered && toOverride   && toOverride   < cycle.end)   ? toOverride   : cycle.end;
+    if (opts && opts.range) { fromDate = opts.range.from; toDate = opts.range.to; }
 
     const isPaintGroup = (opts && opts.group) === 'paintteam';
     const nameQ  = _regEmpNameFilter();
@@ -5045,7 +5355,7 @@ function _renderContractPDF(cfg) {
     doc.setFont('helvetica', 'bold'); doc.setFontSize(13);
     doc.text(cfg.title, PAGE_W / 2, TOP, { align: 'center' });
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    doc.text('Attendance Cycle: ' + cfg.cycle.label, PAGE_W / 2, TOP + 5, { align: 'center' });
+    doc.text(cfg.rangeLabel || ('Attendance Cycle: ' + cfg.cycle.label), PAGE_W / 2, TOP + 5, { align: 'center' });
     let startY = TOP + 9;
     if (rep.filtered || cfg.employeeLabel) {
         const parts = [];
@@ -5080,7 +5390,7 @@ function _renderContractPDF(cfg) {
             }
         }
     });
-    let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+    let fname = _registerFileBase(cfg);
     if (rep.filtered) {
         if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
         if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
@@ -5119,7 +5429,7 @@ function _renderContractExcel(cfg) {
             styled.push({ r: r, c: 0, s: style });
         };
         fullRow(cfg.title, { font: { bold: true, sz: 13 }, alignment: { horizontal: 'center' } });
-        fullRow('Attendance Cycle: ' + cfg.cycle.label, { alignment: { horizontal: 'center' } });
+        fullRow(cfg.rangeLabel || ('Attendance Cycle: ' + cfg.cycle.label), { alignment: { horizontal: 'center' } });
         if (rep.filtered || cfg.employeeLabel) {
             const parts = [];
             if (cfg.employeeLabel) parts.push('Employee: ' + cfg.employeeLabel);
@@ -5193,7 +5503,7 @@ function _renderContractExcel(cfg) {
         ws['!rows'] = aoa.map((_, i) => rowHeights[i] ? { hpt: rowHeights[i] } : {});
         const wb = X.utils.book_new();
         X.utils.book_append_sheet(wb, ws, 'Register');
-        let fname = cfg.filePrefix + cfg.cycle.start + '_to_' + cfg.cycle.end;
+        let fname = _registerFileBase(cfg);
         if (rep.filtered) {
             if (cfg.siteLabel)    fname += '_site_'    + _slugForFile(cfg.siteLabel);
             if (cfg.machineLabel) fname += '_machine_' + _slugForFile(cfg.machineLabel);
