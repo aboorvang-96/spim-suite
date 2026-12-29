@@ -14,7 +14,7 @@ import secrets
 import string
 from decimal import Decimal
 from django.contrib.auth.hashers import make_password
-from .models import Employee, BankDetail, PFDetail, SalaryUpdate, SalaryStructure, JobRole, EmployeeLevel
+from .models import Employee, BankDetail, PFDetail, SalaryUpdate, SalaryStructure, JobRole, EmployeeLevel, EmployeeDocument
 from .forms import EmployeeForm, BankDetailForm, PFDetailForm, SalaryForm
 from branches.models import LocationSite
 from accounts.views import get_admin_id
@@ -249,6 +249,38 @@ def employee_list(request):
     })
 
 
+MAX_DOC_BYTES = 10 * 1024 * 1024  # 10 MB per uploaded document
+
+
+def _save_employee_documents(request, employee):
+    """Create EmployeeDocument rows from request.FILES ('doc_<doc_type>', multi).
+
+    Invalid files (wrong extension for that doc type, too large) are skipped
+    with a warning message; this never raises, so it cannot cause a 500 and the
+    employee itself is already saved by the time it runs.
+    """
+    import os
+    saved = 0
+    for doc_type, _label in EmployeeDocument.DOC_TYPES:
+        allowed = EmployeeDocument.ALLOWED_EXTS[doc_type]
+        for f in request.FILES.getlist(f'doc_{doc_type}'):
+            if not f or not getattr(f, 'name', ''):
+                continue
+            ext = os.path.splitext(f.name)[1].lstrip('.').lower()
+            if ext not in allowed:
+                messages.warning(request, f"Skipped '{f.name}': {dict(EmployeeDocument.DOC_TYPES)[doc_type]} accepts {', '.join(allowed).upper()} only.")
+                continue
+            if f.size > MAX_DOC_BYTES:
+                messages.warning(request, f"Skipped '{f.name}': file is larger than 10 MB.")
+                continue
+            try:
+                EmployeeDocument.objects.create(employee=employee, doc_type=doc_type, file=f)
+                saved += 1
+            except Exception:
+                messages.warning(request, f"Could not upload '{f.name}'. Please try again from Edit.")
+    return saved
+
+
 @login_required
 def add_employee(request):
     if request.method == 'POST':
@@ -305,6 +337,7 @@ def add_employee(request):
             employee.save()
             _sync_employee_location(employee, request.user)
             messages.success(request, f"Employee {employee.name} added successfully.")
+            _save_employee_documents(request, employee)
 
             bank_name = request.POST.get('bank_name')
             if bank_name:

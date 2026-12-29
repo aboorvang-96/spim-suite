@@ -68,6 +68,9 @@ class Employee(models.Model):
     aadhar_number       = models.CharField(max_length=12, blank=True, null=True, validators=[_aadhar_validator])
     pan_number          = models.CharField(max_length=10, blank=True, null=True)
     passport_number     = models.CharField(max_length=20, blank=True, null=True)
+    # DEPRECATED (Phase 2b): single-file document fields superseded by the
+    # EmployeeDocument related model (multi-file). Kept, unused by the UI, so no
+    # destructive migration is needed; a future phase can drop them.
     # Document uploads (same default storage as `photo` -> Railway Bucket).
     aadhar_front        = models.FileField(upload_to=employee_doc_upload_to, blank=True, null=True, validators=[_doc_ext_validator])
     aadhar_back         = models.FileField(upload_to=employee_doc_upload_to, blank=True, null=True, validators=[_doc_ext_validator])
@@ -179,6 +182,51 @@ class Employee(models.Model):
     @property
     def has_pf_details(self):
         return hasattr(self, 'pf_details')
+
+
+class EmployeeDocument(models.Model):
+    """One uploaded ID/KYC file. An employee can hold many files per doc_type.
+
+    Scoping: there is deliberately no admin_id column; always reach these rows
+    through an Employee that is already filtered by admin_id.
+    """
+    DOC_TYPES = (
+        ('aadhar_front',   'Aadhar Front'),
+        ('aadhar_back',    'Aadhar Back'),
+        ('pan_card',       'PAN Card'),
+        ('passport_front', 'Passport Front'),
+        ('passport_back',  'Passport Back'),
+        ('passport_pdf',   'Passport (PDF)'),
+        ('certificate',    'Certificate'),
+    )
+    # Allowed extensions per doc_type (enforced in the views; the model-level
+    # validator below is the broad pdf/jpg/png superset).
+    IMAGE_EXTS = ('jpg', 'jpeg', 'png')
+    ALLOWED_EXTS = {
+        'aadhar_front':   ('pdf', 'jpg', 'jpeg', 'png'),
+        'aadhar_back':    ('pdf', 'jpg', 'jpeg', 'png'),
+        'pan_card':       ('pdf', 'jpg', 'jpeg', 'png'),
+        'passport_front': IMAGE_EXTS,
+        'passport_back':  IMAGE_EXTS,
+        'passport_pdf':   ('pdf',),
+        'certificate':    ('pdf', 'jpg', 'jpeg', 'png'),
+    }
+
+    employee    = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name='documents')
+    doc_type    = models.CharField(max_length=20, choices=DOC_TYPES, db_index=True)
+    file        = models.FileField(upload_to=employee_doc_upload_to, validators=[_doc_ext_validator])
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['doc_type', 'uploaded_at', 'id']
+
+    @property
+    def filename(self):
+        import os
+        return os.path.basename(self.file.name or '')
+
+    def __str__(self):
+        return f'{self.employee_id}:{self.doc_type}:{self.filename}'
 
 
 class BankDetail(models.Model):
