@@ -103,6 +103,11 @@ Included by list.html.
                     </div>
                 </div>
             </div>
+            {# Download buttons (shown only when there is something to download; links come from /employees/<id>/additional/) #}
+            <div id="edm-downloads" style="display:none;gap:8px;flex-wrap:wrap;margin-top:14px;">
+                <a id="edm-dl-photo" href="#" style="display:none;align-items:center;gap:6px;background:#475569;color:#fff;border-radius:10px;padding:8px 14px;font-size:.8rem;font-weight:600;text-decoration:none;">⬇ Download Photo</a>
+                <a id="edm-dl-zip" href="#" style="display:none;align-items:center;gap:6px;background:#2563eb;color:#fff;border-radius:10px;padding:8px 14px;font-size:.8rem;font-weight:600;text-decoration:none;">⬇ Download All Documents (ZIP)</a>
+            </div>
             {# Additional Information (read-only; filled from /employees/<id>/additional/) #}
             <div id="edm-additional" style="display:none;">
                 <div class="sec-title" style="margin-top:14px;">ℹ️ ADDITIONAL INFORMATION</div>
@@ -628,8 +633,20 @@ function loadAdditionalForDetails(id) {
     var docsWrap = document.getElementById('edm-additional-docs');
     var docsEl = document.getElementById('edm-additional-docs-list');
     fieldsEl.textContent = ''; docsEl.textContent = ''; docsWrap.style.display = 'none';
+    var dlWrap = document.getElementById('edm-downloads');
+    var dlPhoto = document.getElementById('edm-dl-photo');
+    var dlZip = document.getElementById('edm-dl-zip');
+    if (dlWrap) dlWrap.style.display = 'none';
     _fetchAdditional(id).then(function(d) {
         if (String(_edmData.id) !== String(id)) return;  // user moved on
+        if (dlWrap && dlPhoto && dlZip) {
+            var pu = _safeUrl(d.photo_download_url), zu = _safeUrl(d.zip_url);
+            if (pu) dlPhoto.setAttribute('href', pu);
+            if (zu) dlZip.setAttribute('href', zu);
+            dlPhoto.style.display = pu ? 'inline-flex' : 'none';
+            dlZip.style.display = zu ? 'inline-flex' : 'none';
+            dlWrap.style.display = (pu || zu) ? 'flex' : 'none';
+        }
         var any = false;
         ADDL_FIELD_LABELS.forEach(function(p) {
             var v = d.fields && d.fields[p[0]];

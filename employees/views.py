@@ -330,11 +330,125 @@ def employee_additional_info(request, pk):
             'id': d.pk, 'doc_type': d.doc_type, 'label': labels.get(d.doc_type, d.doc_type),
             'filename': d.filename, 'url': url,
         })
+    from django.urls import reverse
+    has_photo = bool(employee.photo)
     return JsonResponse({
         'success': True,
         'fields': {name: (getattr(employee, name) or '') for name, _ in ADDITIONAL_TEXT_FIELDS},
         'documents': docs,
+        # Download endpoints (additive keys); '' when there is nothing to download.
+        'photo_download_url': reverse('employees:employee_photo_download', args=[employee.pk]) if has_photo else '',
+        'zip_url': reverse('employees:employee_documents_zip', args=[employee.pk]) if (has_photo or docs) else '',
     })
+
+
+# Folder name inside the ZIP for each EmployeeDocument.doc_type.
+_ZIP_FOLDERS = {
+    'aadhar_front': 'Aadhar', 'aadhar_back': 'Aadhar', 'aadhar_pdf': 'Aadhar',
+    'passport_front': 'Passport', 'passport_back': 'Passport', 'passport_pdf': 'Passport',
+    'pan_card': 'PAN Card', 'certificate': 'Certificates',
+}
+ZIP_SPOOL_MAX_BYTES = 50 * 1024 * 1024  # held in memory up to 50 MB, then spills to disk
+
+
+def _safe_file_stem(value):
+    import re
+    return re.sub(r'[^A-Za-z0-9_.-]+', '_', (value or '').strip()) or 'employee'
+
+
+@login_required
+def employee_photo_download(request, pk):
+    """Stream Employee.photo as an attachment named <employee_id>_photo.<ext>."""
+    import os
+    import mimetypes
+    from django.http import FileResponse, HttpResponse
+    employee = get_object_or_404(Employee, pk=pk, admin_id=get_admin_id(request.user))
+    if not employee.photo:
+        return HttpResponse('This employee has no photo.', status=404, content_type='text/plain')
+    ext = os.path.splitext(employee.photo.name)[1].lower() or '.jpg'
+    try:
+        fh = employee.photo.open('rb')
+    except Exception:
+        return HttpResponse('The photo file could not be read from storage.', status=404, content_type='text/plain')
+    return FileResponse(
+        fh, as_attachment=True,
+        filename=f'{_safe_file_stem(employee.employee_id)}_photo{ext}',
+        content_type=mimetypes.guess_type(f'x{ext}')[0] or 'application/octet-stream',
+    )
+
+
+@login_required
+def employee_documents_zip(request, pk):
+    """ZIP of the employee's photo (root) + every EmployeeDocument (category folders).
+
+    Files are streamed from storage (S3) in chunks into a SpooledTemporaryFile
+    (memory up to 50 MB, then disk), so large sets never sit fully in RAM.
+    Tenant-scoped: the Employee must belong to the caller's admin_id.
+    """
+    import os
+    import zipfile
+    import tempfile
+    from django.http import FileResponse, HttpResponse
+    employee = get_object_or_404(Employee, pk=pk, admin_id=get_admin_id(request.user))
+    stem = _safe_file_stem(employee.employee_id)
+
+    spooled = tempfile.SpooledTemporaryFile(max_size=ZIP_SPOOL_MAX_BYTES)
+    used = set()
+    written = 0
+
+    def _unique(arcname):
+        # Same name twice in one folder -> name_2.ext, name_3.ext, ...
+        if arcname not in used:
+            used.add(arcname)
+            return arcname
+        base, ext = os.path.splitext(arcname)
+        n = 2
+        while f'{base}_{n}{ext}' in used:
+            n += 1
+        arcname = f'{base}_{n}{ext}'
+        used.add(arcname)
+        return arcname
+
+    def _add(zf, field_file, arcname):
+        try:
+            src = field_file.open('rb')
+        except Exception:
+            return False  # missing/unreadable in storage: skip, keep the rest
+        try:
+            with zf.open(_unique(arcname), 'w', force_zip64=True) as dst:
+                for chunk in iter(lambda: src.read(1024 * 1024), b''):
+                    dst.write(chunk)
+        except Exception:
+            return False
+        finally:
+            try:
+                src.close()
+            except Exception:
+                pass
+        return True
+
+    # Photos/PDFs are already compressed, so store rather than deflate.
+    with zipfile.ZipFile(spooled, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as zf:
+        if employee.photo:
+            ext = os.path.splitext(employee.photo.name)[1].lower() or '.jpg'
+            if _add(zf, employee.photo, f'{stem}_photo{ext}'):
+                written += 1
+        for doc in EmployeeDocument.objects.filter(employee=employee).order_by('doc_type', 'id'):
+            folder = _ZIP_FOLDERS.get(doc.doc_type, 'Other')
+            name = doc.filename or f'{doc.doc_type}_{doc.pk}'
+            if _add(zf, doc.file, f'{folder}/{name}'):
+                written += 1
+
+    if not written:
+        spooled.close()
+        return HttpResponse('There are no documents or photo to download for this employee.',
+                            status=404, content_type='text/plain')
+    size = spooled.seek(0, 2)
+    spooled.seek(0)
+    resp = FileResponse(spooled, as_attachment=True, filename=f'{stem}_documents.zip',
+                        content_type='application/zip')
+    resp['Content-Length'] = str(size)
+    return resp
 
 
 @login_required
