@@ -75,3 +75,32 @@ class MonthlyPaidDaysTests(SimpleTestCase):
                                 cycle_days=CYCLE_DAYS, has_records=False)
         self.assertEqual(r['paid_days'], Decimal('31'))
         self.assertEqual(r['attendance_earnings'], Decimal('31000.00'))
+
+
+class TrackingCutoffTests(SimpleTestCase):
+    """zero_all / fallback_days from paid_window(): cycles before attendance
+    tracking pay nothing; straddling or mid-cycle starts prorate the no-rows
+    fallback; the defaults keep the original behaviour."""
+
+    def test_zero_all_pays_nothing_even_with_rows(self):
+        r = summarize_paid_days({'present': 5}, is_daily=False, rate=31000,
+                                cycle_days=CYCLE_DAYS, zero_all=True)
+        self.assertEqual(r['attendance_earnings'], Decimal('0.00'))
+        self.assertEqual(r['paid_days'], Decimal('0'))
+
+    def test_monthly_fallback_is_prorated(self):
+        r = summarize_paid_days({}, is_daily=False, rate=31000, cycle_days=CYCLE_DAYS,
+                                has_records=False, fallback_days=10)
+        self.assertEqual(r['paid_days'], Decimal('10'))
+        self.assertEqual(r['attendance_earnings'], Decimal('10000.00'))
+
+    def test_fallback_zero_days_pays_nothing(self):
+        r = summarize_paid_days({}, is_daily=False, rate=31000, cycle_days=CYCLE_DAYS,
+                                has_records=False, fallback_days=0)
+        self.assertEqual(r['attendance_earnings'], Decimal('0.00'))
+
+    def test_rows_still_pay_when_fallback_days_is_zero(self):
+        # Marked rows are evidence: fallback_days only limits the no-rows case.
+        r = summarize_paid_days({'present': 3}, is_daily=False, rate=31000,
+                                cycle_days=CYCLE_DAYS, fallback_days=0)
+        self.assertEqual(r['attendance_earnings'], Decimal('3000.00'))

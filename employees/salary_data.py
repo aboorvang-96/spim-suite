@@ -47,14 +47,15 @@ class SalaryData:
     def earnings(self, employee, month_date, basic_salary):
         """Same result as _compute_attendance_breakdown()[0]."""
         from accounts.cycle_utils import get_cycle_ending_in_month
-        from .paid_days import is_daily_basis, summarize_paid_days
+        from .paid_days import is_daily_basis, summarize_paid_days, paid_window
 
         cycle = get_cycle_ending_in_month(month_date)
         start, end = cycle['start'], cycle['end']
+        win = paid_window(employee, start, end)
         today = datetime.date.today()
         counts = defaultdict(int)
         for d, status in self._days.get(employee.pk, ()):
-            if d and start <= d <= end and d <= today:
+            if d and win['count_from'] <= d <= end and d <= today:
                 counts[status] += 1
         return summarize_paid_days(
             counts,
@@ -62,6 +63,8 @@ class SalaryData:
             rate=Decimal(str(basic_salary)),
             cycle_days=(end - start).days + 1,
             has_records=sum(counts.values()) > 0,
+            fallback_days=win['fallback_days'],
+            zero_all=win['zero_all'],
         )['attendance_earnings']
 
 
@@ -106,7 +109,7 @@ def employee_cycle_net_pay(employee, cycle_end, data=None):
     compute_net_pay_for_record. Do NOT copy this formula elsewhere.
     """
     from accounts.cycle_utils import get_cycle_ending_in_month
-    from .paid_days import is_daily_basis, summarize_paid_days
+    from .paid_days import is_daily_basis, summarize_paid_days, paid_window
     from .utils import compute_net_pay_for_record
 
     if data is not None:
@@ -119,10 +122,11 @@ def employee_cycle_net_pay(employee, cycle_end, data=None):
         gross_base = Decimal(str(
             salary_record.basic_salary if salary_record else (employee.base_salary or 0)
         ))
+        win = paid_window(employee, c_start, c_end)
         today = datetime.date.today()
         counts = defaultdict(int)
         for d, status in data._days.get(employee.pk, ()):
-            if d and c_start <= d <= c_end and d <= today:
+            if d and win['count_from'] <= d <= c_end and d <= today:
                 counts[status] += 1
         earn_dec = summarize_paid_days(
             counts,
@@ -130,6 +134,8 @@ def employee_cycle_net_pay(employee, cycle_end, data=None):
             rate=gross_base,
             cycle_days=(c_end - c_start).days + 1,
             has_records=sum(counts.values()) > 0,
+            fallback_days=win['fallback_days'],
+            zero_all=win['zero_all'],
         )['attendance_earnings']
     else:
         from .views import _compute_attendance_breakdown

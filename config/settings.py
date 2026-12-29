@@ -246,6 +246,16 @@ if _S3_BUCKET:
     AWS_QUERYSTRING_EXPIRE  = 7 * 24 * 60 * 60
 
 # -------------------------------------------------------------------
+# ATTENDANCE TRACKING CUTOFF (business constant)
+# Attendance marking began on this date (first AttendanceRecord in
+# production: 2026-07-01). Salary cycles that end before it pay nothing, and
+# a cycle that straddles it is prorated from this date. See
+# employees/paid_days.py::paid_window. Set to None to disable the gate.
+# -------------------------------------------------------------------
+from datetime import date as _date
+ATTENDANCE_TRACKING_STARTED_ON = _date(2026, 7, 1)
+
+# -------------------------------------------------------------------
 # LOGGING
 # -------------------------------------------------------------------
 

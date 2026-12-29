@@ -1497,6 +1497,10 @@ def salary_dashboard(request):
                 target_date
                 or (salary_record.month if salary_record else timezone.now().date().replace(day=1))
             )
+            # Not yet started in this cycle (joining_date / created_at after
+            # the cycle end, no attendance): leave the employee out entirely.
+            if _employee_hidden_in_cycle(e, ae_month):
+                continue
             try:
                 _earn_dec, _paid_dec = _compute_attendance_breakdown(
                     e, ae_month, gross_base,
@@ -1619,11 +1623,13 @@ def salary_dashboard(request):
             print(f'[salary_dashboard] paint team weekly failed: {exc}')
             paint_team_payload = None
 
+        _banner_month = target_date or timezone.now().date().replace(day=1)
         return JsonResponse({
             'paint_team': paint_team_payload,
+            'tracking_banner': _tracking_banner(_banner_month),   # additive key
             'salaries': emp_list,
             'stats': {
-                'total_employees': queryset.count(),
+                'total_employees': len(emp_list),
                 'processed_count': processed_count,
                 'total_net_payable': total_net,
                 'total_payout_employees': total_net_employees,
@@ -1790,6 +1796,8 @@ def _salary_report_response(request, is_vehicle=False, fmt=None):
             target_date
             or (salary_record.month if salary_record else timezone.now().date().replace(day=1))
         )
+        if _employee_hidden_in_cycle(e, ae_month):
+            continue   # not started in this cycle: same rule as the screen
         try:
             earn_dec, paid_dec = _compute_attendance_breakdown(e, ae_month, gross_base)
             attendance_earnings = float(earn_dec)
@@ -2111,6 +2119,47 @@ def compute_daily_salary_for_attendance(attendance):
     return (daily_rate * weight).quantize(Decimal('0.01'))
 
 
+def _payroll_cycle_for(month_date):
+    from accounts.cycle_utils import get_cycle_ending_in_month
+    c = get_cycle_ending_in_month(month_date)
+    return c['start'], c['end']
+
+
+def _employee_hidden_in_cycle(employee, month_date):
+    """True when the employee must not appear in the payroll month: their
+    effective start (joining_date, else created_at) is after the cycle end and
+    they have no attendance in it. See employees.paid_days.employee_started_by."""
+    from .paid_days import employee_started_by
+    c_start, c_end = _payroll_cycle_for(month_date)
+    return not employee_started_by(employee, c_start, c_end)
+
+
+def _payslip_ineligible(employee, month_date):
+    """No payslip for a cycle entirely before attendance tracking began, or for
+    an employee who had not started by then."""
+    from .paid_days import tracking_cutoff
+    _s, c_end = _payroll_cycle_for(month_date)
+    cutoff = tracking_cutoff()
+    if cutoff and c_end < cutoff:
+        return True
+    return _employee_hidden_in_cycle(employee, month_date)
+
+
+def _tracking_banner(month_date):
+    """Banner text for the selected payroll month (or '' when not applicable)."""
+    from .paid_days import tracking_cutoff
+    cutoff = tracking_cutoff()
+    if not cutoff or not month_date:
+        return ''
+    c_start, c_end = _payroll_cycle_for(month_date)
+    label = f"{cutoff.day} {cutoff.strftime('%b %Y')}"
+    if c_end < cutoff:
+        return f'Attendance tracking started on {label}. Earlier cycles have no data.'
+    if c_start < cutoff <= c_end:
+        return f'Attendance tracking started on {label}; salary is prorated from that date.'
+    return ''
+
+
 def _compute_attendance_breakdown(employee, month_date, basic_salary):
     """
     Compute both the attendance-prorated payable base and the paid-days
@@ -2365,6 +2414,9 @@ def manage_ajax(request):
             errors      = []
 
             for emp in active_emps:
+                # Pre-tracking cycle / employee not started yet: no payslip.
+                if _payslip_ineligible(emp, target_date):
+                    continue
                 try:
                     with transaction.atomic():
                         salary_record, created = SalaryUpdate.objects.get_or_create(
@@ -2476,6 +2528,11 @@ def manage_ajax(request):
                 target_date = datetime.date(int(year_str), timezone_month_map(month_name), 1)
             except (ValueError, TypeError):
                 return JsonResponse({'success': False, 'error': 'Invalid month/year.'}, status=400)
+            if _payslip_ineligible(employee, target_date):
+                return JsonResponse({
+                    'success': False,
+                    'error': 'No payslip for this cycle: attendance tracking had not started or the employee had not joined yet.',
+                }, status=400)
             salary_record = SalaryUpdate.objects.filter(
                 employee=employee, month=target_date,
             ).first()
@@ -2702,6 +2759,10 @@ def generate_payslip(request, pk):
     from dashboard.models import CompanySettings
     admin_id = get_admin_id(request.user)
     salary   = get_object_or_404(SalaryUpdate, pk=pk, employee__admin_id=admin_id)
+    if _payslip_ineligible(salary.employee, salary.month):
+        from django.http import HttpResponse
+        return HttpResponse('No payslip for this cycle: attendance tracking had not started or the employee had not joined yet.',
+                            status=404, content_type='text/plain')
     return render(request, 'employees/payslip.html', {
         'salary':   salary,
         'employee': salary.employee,

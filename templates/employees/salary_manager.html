@@ -182,6 +182,7 @@
 
     <!-- PAINT TEAM — weekly salary (Mon→Sun). Display only: never part of the
          payout totals above. Filled by renderPaintTeam(). -->
+    <div id="tracking-banner" style="display:none;margin:0.75rem 0;padding:0.6rem 0.9rem;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e;font-size:0.8rem;font-weight:600;"></div>
     <div id="paint-team-section" style="display:none; margin-top:1.5rem;">
         <div class="table-container">
             <div style="display:flex; align-items:center; justify-content:space-between; padding:0.55rem 1rem; background:#e2e8f0; color:#0f172a; font-weight:800; letter-spacing:0.02em; text-transform:uppercase; font-size:0.78rem;">
@@ -584,6 +585,7 @@
             const data = await res.json();
             salaryData = data.salaries;
             updateStats(data.stats);
+            showTrackingBanner(data.tracking_banner);
             updateFilterDropdowns(data.filters);
             renderTable();
             renderPaintTeam(data.paint_team);
@@ -591,6 +593,13 @@
             console.error(e);
             showToast("Failed to fetch data", "error");
         }
+    }
+
+    function showTrackingBanner(msg) {
+        var el = document.getElementById('tracking-banner');
+        if (!el) return;
+        el.textContent = msg || '';
+        el.style.display = msg ? '' : 'none';
     }
 
     function updateStats(stats) {

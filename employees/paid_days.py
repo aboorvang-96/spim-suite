@@ -57,11 +57,79 @@ def resolve_cycle_rate(employee, cycle_end):
     return Decimal(str(value or 0))
 
 
-def summarize_paid_days(counts, *, is_daily, rate, cycle_days, has_records=True):
+def tracking_cutoff():
+    """settings.ATTENDANCE_TRACKING_STARTED_ON (a date) or None when disabled."""
+    from django.conf import settings
+    return getattr(settings, 'ATTENDANCE_TRACKING_STARTED_ON', None)
+
+
+def effective_start(employee):
+    """First day the employee can be paid: joining_date, else created_at's date."""
+    d = getattr(employee, 'joining_date', None)
+    if d:
+        return d
+    c = getattr(employee, 'created_at', None)
+    if c is None:
+        return None
+    try:
+        from django.utils import timezone
+        if timezone.is_aware(c):
+            c = timezone.localtime(c)
+    except Exception:
+        pass
+    return c.date() if hasattr(c, 'date') else c
+
+
+def paid_window(employee, cycle_start, cycle_end):
+    """Pay-eligibility rules for one employee in one 26→25 cycle.
+
+    Returns {zero_all, count_from, fallback_days}:
+      zero_all      True when the whole cycle is before the attendance-tracking
+                    cutoff: pays nothing, whatever rows exist.
+      count_from    first date whose attendance rows may be counted
+                    (cycle_start, or the cutoff when the cycle straddles it).
+      fallback_days days a monthly employee with NO marked rows is paid for:
+                    the cycle from max(cycle_start, cutoff, effective start).
+                    A full cycle returns cycle_days, i.e. today's behaviour.
+    Marked rows are never discarded because of the effective start date (the
+    rows are the evidence); it only limits the no-rows fallback.
+    """
+    cycle_days = (cycle_end - cycle_start).days + 1
+    cutoff = tracking_cutoff()
+    if cutoff and cycle_end < cutoff:
+        return {'zero_all': True, 'count_from': cycle_start, 'fallback_days': 0}
+    start = cycle_start
+    if cutoff and cutoff > start:
+        start = cutoff
+    count_from = start
+    eff = effective_start(employee)
+    if eff and eff > start:
+        start = eff
+    fallback = max(0, min(cycle_days, (cycle_end - start).days + 1))
+    return {'zero_all': False, 'count_from': count_from, 'fallback_days': fallback}
+
+
+def employee_started_by(employee, cycle_start, cycle_end):
+    """False when the employee should be hidden from this cycle: their
+    effective start is after the cycle end AND they have no attendance rows in
+    it (rows are evidence, so they keep an employee visible)."""
+    eff = effective_start(employee)
+    if not eff or eff <= cycle_end:
+        return True
+    from attendance.models import AttendanceRecord
+    return AttendanceRecord.objects.filter(
+        employee=employee, date__gte=cycle_start, date__lte=cycle_end).exists()
+
+
+def summarize_paid_days(counts, *, is_daily, rate, cycle_days, has_records=True,
+                        fallback_days=None, zero_all=False):
     """Pure (no DB) core of calculate_paid_days — unit-tested directly.
 
     `rate` is the per-day rate for daily_basis, the monthly salary otherwise
     (monthly per-day = rate / cycle_days).
+
+    fallback_days / zero_all come from paid_window(); the defaults keep the
+    original behaviour (full-cycle fallback, nothing forced to zero).
     """
     rate = Decimal(str(rate or 0))
     c = {s: int(counts.get(s, 0) or 0) for s in STATUSES}
@@ -71,15 +139,20 @@ def summarize_paid_days(counts, *, is_daily, rate, cycle_days, has_records=True)
     else:
         per_day = rate / Decimal(cycle_days) if cycle_days > 0 else Decimal('0')
 
-    if not has_records:
+    if zero_all:
+        # Cycle entirely before attendance tracking began: nothing is payable.
+        paid_days, earnings = Decimal('0'), Decimal('0.00')
+    elif not has_records:
         if is_daily:
             # Daily-basis: no attendance → no earnings.
             paid_days, earnings = Decimal('0'), Decimal('0.00')
         else:
             # Monthly safe fallback: unmarked cycle pays the full salary so
             # payroll is never silently zeroed.
-            paid_days = Decimal(cycle_days)
-            earnings = rate.quantize(Decimal('0.01'))
+            fb = cycle_days if fallback_days is None else max(0, min(cycle_days, int(fallback_days)))
+            paid_days = Decimal(fb)
+            earnings = rate.quantize(Decimal('0.01')) if fb == cycle_days \
+                else (per_day * paid_days).quantize(Decimal('0.01'))
     else:
         paid_days = sum(
             (Decimal(c[s]) * day_weight(s, is_daily) for s in STATUSES),
@@ -112,10 +185,11 @@ def calculate_paid_days(employee, cycle_start, cycle_end, rate=None, today=None)
     if rate is None:
         rate = resolve_cycle_rate(employee, cycle_end)
     cycle_days = (cycle_end - cycle_start).days + 1
+    win = paid_window(employee, cycle_start, cycle_end)
 
     rows = (
         AttendanceRecord.objects
-        .filter(employee=employee, date__gte=cycle_start, date__lte=cycle_end)
+        .filter(employee=employee, date__gte=win['count_from'], date__lte=cycle_end)
         .filter(date__lte=today)
         .order_by()  # drop Meta.ordering so GROUP BY is status only
         .values('status')
@@ -128,4 +202,6 @@ def calculate_paid_days(employee, cycle_start, cycle_end, rate=None, today=None)
         rate=rate,
         cycle_days=cycle_days,
         has_records=sum(counts.values()) > 0,
+        fallback_days=win['fallback_days'],
+        zero_all=win['zero_all'],
     )
