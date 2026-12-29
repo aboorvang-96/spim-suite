@@ -578,7 +578,7 @@ async function addMasterValue(kind) {
     {% endif %}
 </div>
 
-<!-- ADD EMPLOYEE MODAL (3-Step Wizard) -->
+<!-- ADD EMPLOYEE MODAL (4-Step Wizard) -->
 <div id="addEmployeeModal" class="modal-overlay">
     <div class="modal-content max-w-650 rounded-20">
         <div class="modal-header border-b-slate-100 p-24">
@@ -588,7 +588,7 @@ async function addMasterValue(kind) {
                 </div>
                 <div>
                     <h3 class="font-bold text-slate-800 text-xl" id="modalTitle">Add New Employee</h3>
-                    <p class="text-slate-400 text-sm">Step <span id="stepNum">1</span> of 3: Details</p>
+                    <p class="text-slate-400 text-sm">Step <span id="stepNum">1</span> of 4: <span id="stepName">Details</span></p>
                 </div>
             </div>
             <button onclick="closeModal('addEmployeeModal')" class="text-slate-400 hover:text-slate-600" title="Close Modal">
@@ -616,6 +616,10 @@ async function addMasterValue(kind) {
                     <div class="step-item relative z-1 bg-white px-2" id="stepIndicator3">
                         <div class="step-circle">3</div>
                         <div class="step-label">PF/ESIC</div>
+                    </div>
+                    <div class="step-item relative z-1 bg-white px-2" id="stepIndicator4">
+                        <div class="step-circle">4</div>
+                        <div class="step-label">Additional Info</div>
                     </div>
                 </div>
 
@@ -794,6 +798,92 @@ async function addMasterValue(kind) {
                         <input type="text" name="esic_number" class="form-input w-full h-45 border-slate-200 rounded-10" placeholder="e.g. 5100012345678" title="ESIC Number">
                     </div>
                 </div>
+
+                <!-- Step 4: Additional Information (all fields optional) -->
+                <div id="step4" class="space-y-5 hidden">
+                    <div class="section-divider mb-4">
+                        <div class="flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-wider">Personal</div>
+                        <div class="flex-1 h-px bg-slate-100 ml-3"></div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Address</label>
+                        <textarea name="address" rows="3" class="form-input w-full border-slate-200 rounded-10" placeholder="Door no., street, city, state, PIN" title="Residential address"></textarea>
+                    </div>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Parents Name</label>
+                            <input type="text" name="parents_name" maxlength="150" class="form-input w-full h-45 border-slate-200 rounded-10" placeholder="Father / Mother name" title="Parents Name">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Spouse Name</label>
+                            <input type="text" name="spouse_name" maxlength="150" class="form-input w-full h-45 border-slate-200 rounded-10" placeholder="Spouse name" title="Spouse Name">
+                        </div>
+                    </div>
+
+                    <div class="section-divider mb-4">
+                        <div class="flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-wider">Nominee Details</div>
+                        <div class="flex-1 h-px bg-slate-100 ml-3"></div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Nominee Name</label>
+                            <input type="text" name="nominee_name" maxlength="150" class="form-input w-full h-45 border-slate-200 rounded-10" placeholder="Nominee full name" title="Nominee Name">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Relation with Employee</label>
+                            <input type="text" name="nominee_relation" maxlength="50" class="form-input w-full h-45 border-slate-200 rounded-10" placeholder="e.g. Wife, Son" title="Relation with Employee">
+                        </div>
+                    </div>
+
+                    <div class="section-divider mb-4">
+                        <div class="flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-wider">ID Proofs</div>
+                        <div class="flex-1 h-px bg-slate-100 ml-3"></div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Aadhar Number</label>
+                            <input type="text" name="aadhar_number" inputmode="numeric" pattern="[0-9]{12}" maxlength="12" class="form-input w-full h-45 border-slate-200 rounded-10 font-mono" placeholder="12-digit Aadhar number" title="12-digit Aadhar number (digits only)" oninput="this.value=this.value.replace(/\D/g,'')">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">PAN Number</label>
+                            <input type="text" name="pan_number" maxlength="10" class="form-input w-full h-45 border-slate-200 rounded-10 font-mono" style="text-transform:uppercase;" placeholder="e.g. ABCDE1234F" title="PAN Number" oninput="this.value=this.value.toUpperCase()">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Passport Number</label>
+                        <input type="text" name="passport_number" maxlength="20" class="form-input w-full h-45 border-slate-200 rounded-10 font-mono" placeholder="Passport number" title="Passport Number">
+                    </div>
+
+                    <div class="section-divider mb-4">
+                        <div class="flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-wider">Document Uploads</div>
+                        <div class="flex-1 h-px bg-slate-100 ml-3"></div>
+                    </div>
+                    <p class="text-xs text-slate-400">Optional. PDF, JPG or PNG.</p>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Aadhar Front</label>
+                            <input type="file" name="aadhar_front" accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Aadhar Front">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Aadhar Back</label>
+                            <input type="file" name="aadhar_back" accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Aadhar Back">
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">PAN Card</label>
+                            <input type="file" name="pan_card_doc" accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="PAN Card">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label font-semibold text-slate-700 mb-1.5 block">Passport</label>
+                            <input type="file" name="passport_doc" accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Passport">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label font-semibold text-slate-700 mb-1.5 block">Certificates</label>
+                        <input type="file" name="certificates" accept=".pdf,.jpg,.jpeg,.png" class="form-input w-full border-slate-200 rounded-10" style="padding-top:9px;" title="Certificates">
+                    </div>
+                </div>
             </div>
 
             <div class="modal-footer p-24 border-t-slate-100 bg-white">
@@ -914,12 +1004,16 @@ async function addMasterValue(kind) {
     }
     
     let currentStep = 1;
+    const TOTAL_STEPS = 4;
+    const STEP_NAMES = ['Details', 'Banking', 'PF/ESIC', 'Additional Info'];
     function updateStepper() {
         document.getElementById('stepNum').innerText = currentStep;
-        const progress = (currentStep - 1) * 50;
+        const nameEl = document.getElementById('stepName');
+        if (nameEl) nameEl.innerText = STEP_NAMES[currentStep - 1] || '';
+        const progress = (currentStep - 1) * (100 / (TOTAL_STEPS - 1));
         document.getElementById('stepProgress').style.width = progress + '%';
-        
-        for(let i=1; i<=3; i++) {
+
+        for(let i=1; i<=TOTAL_STEPS; i++) {
             const indicator = document.getElementById('stepIndicator'+i);
             const circle = indicator.querySelector('.step-circle');
             const label = indicator.querySelector('.step-label');
@@ -941,13 +1035,13 @@ async function addMasterValue(kind) {
     }
 
     function nextStep() {
-        if (currentStep < 3) {
+        if (currentStep < TOTAL_STEPS) {
             document.getElementById('step' + currentStep).classList.add('hidden');
             currentStep++;
             document.getElementById('step' + currentStep).classList.remove('hidden');
             document.getElementById('prevBtn').classList.remove('hidden');
-            
-            if (currentStep === 3) {
+
+            if (currentStep === TOTAL_STEPS) {
                 document.getElementById('nextBtn').parentElement.classList.add('hidden');
                 document.getElementById('saveBtn').classList.remove('hidden');
             }
@@ -964,7 +1058,7 @@ async function addMasterValue(kind) {
             if (currentStep === 1) {
                 document.getElementById('prevBtn').classList.add('hidden');
             }
-            if (currentStep < 3) {
+            if (currentStep < TOTAL_STEPS) {
                 document.getElementById('nextBtn').parentElement.classList.remove('hidden');
                 document.getElementById('saveBtn').classList.add('hidden');
             }
@@ -977,23 +1071,30 @@ async function addMasterValue(kind) {
         document.getElementById('step1').classList.remove('hidden');
         document.getElementById('step2').classList.add('hidden');
         document.getElementById('step3').classList.add('hidden');
-        
+        const step4El = document.getElementById('step4');
+        if (step4El) step4El.classList.add('hidden');
+
         // Reset Indicators
-        for(let i=1; i<=3; i++) {
+        for(let i=1; i<=TOTAL_STEPS; i++) {
             const circle = document.getElementById('stepIndicator'+i).children[0];
             circle.classList.remove('active', 'done');
             circle.innerHTML = i;
         }
         document.getElementById('stepIndicator1').children[0].classList.add('active');
-        document.getElementById('stepLine1').classList.remove('done');
-        document.getElementById('stepLine2').classList.remove('done');
+        // stepLine1/2 do not exist in the current markup (the stepper uses one
+        // progress bar); guard so closing the modal no longer throws a TypeError.
+        ['stepLine1', 'stepLine2', 'stepLine3'].forEach(function (id) {
+            const ln = document.getElementById(id);
+            if (ln) ln.classList.remove('done');
+        });
         
         // Reset Buttons
         document.getElementById('cancelBtn').classList.remove('hidden');
         document.getElementById('prevBtn').classList.add('hidden');
         document.getElementById('nextBtn').parentElement.classList.remove('hidden');
         document.getElementById('saveBtn').classList.add('hidden');
-        document.getElementById('modalTitle').innerText = 'Add Employee — Step 1 of 3';
+        document.getElementById('modalTitle').innerText = 'Add Employee — Step 1 of ' + TOTAL_STEPS;
+        updateStepper();
     }
 
     /* ── Remove Mode ── */
